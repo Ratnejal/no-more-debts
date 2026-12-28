@@ -10,6 +10,7 @@ import {
   ShoppingBasket,
 } from 'lucide-react';
 import type {
+  AvatarsMap,
   HouseholdConfig,
   LedgerEntry,
   MemberId,
@@ -34,10 +35,12 @@ import {
   authenticateWithCode,
   authenticateWithTelegram,
   BOT_USERNAME,
+  fetchCoupleAvatars,
   notifyPartner,
 } from './services/backend';
 import {
   detectMemberFromTelegramUnsafe,
+  getTelegramUserPhotoUrl,
   getTelegramWebApp,
   hapticImpact,
   hapticSelection,
@@ -51,11 +54,13 @@ import {
   formatRub,
   getNextMonthKey,
   getPartner,
+  memberDative,
   roundMoney,
 } from './utils/finance';
 import { openExternalUrl } from './utils/banks';
 import { TEMPLATE_ENTRIES, TEMPLATE_HOUSEHOLD, TEMPLATE_MONTHS } from './data/demoData';
 import { HeaderPattern } from './components/HeaderPatterns';
+import { Avatar } from './components/Avatar';
 import { OverviewTab } from './components/OverviewTab';
 import { MonthsTab } from './components/MonthsTab';
 import { FoodTab } from './components/FoodTab';
@@ -65,6 +70,42 @@ import { NewDebtModal, type DebtModalKind } from './components/NewDebtModal';
 import { QrReceiptModal } from './components/QrReceiptModal';
 
 type TabId = 'overview' | 'months' | 'food' | 'settings';
+
+const AVATAR_CACHE_KEY = 'nmd-avatars-v1';
+const AVATAR_TTL_MS = 60 * 60 * 1000; // 1 hour client cache
+
+function readCachedAvatars(): { avatars: AvatarsMap; fresh: boolean } {
+  const base: AvatarsMap = { zhenya: '', alisa: '' };
+  let fresh = false;
+  try {
+    const raw = localStorage.getItem(AVATAR_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { ts?: number; avatars?: Partial<AvatarsMap> };
+      if (parsed.avatars?.zhenya) base.zhenya = parsed.avatars.zhenya;
+      if (parsed.avatars?.alisa) base.alisa = parsed.avatars.alisa;
+      if (parsed.ts && Date.now() - parsed.ts < AVATAR_TTL_MS && (base.zhenya || base.alisa)) {
+        fresh = true;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  // Instant fallback from Telegram WebApp initDataUnsafe for current user
+  const tgMember = detectMemberFromTelegramUnsafe();
+  const tgPhoto = getTelegramUserPhotoUrl();
+  if (tgMember && tgPhoto && !base[tgMember]) {
+    base[tgMember] = tgPhoto;
+  }
+  return { avatars: base, fresh };
+}
+
+function storeCachedAvatars(next: AvatarsMap): void {
+  try {
+    localStorage.setItem(AVATAR_CACHE_KEY, JSON.stringify({ ts: Date.now(), avatars: next }));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 function readStoredColorScheme(): ColorSchemePref {
   try {
@@ -101,6 +142,7 @@ export function App() {
     return 'zhenya';
   });
 
+  const [avatars, setAvatars] = useState<AvatarsMap>(() => readCachedAvatars().avatars);
   const [colorScheme, setColorScheme] = useState<ColorSchemePref>(readStoredColorScheme);
   const [tab, setTab] = useState<TabId>('overview');
 
@@ -119,6 +161,20 @@ export function App() {
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
+  }, []);
+
+  const mergeAvatars = useCallback((incoming?: Partial<AvatarsMap>) => {
+    if (!incoming) return;
+    setAvatars((prev) => {
+      const tgMember = detectMemberFromTelegramUnsafe();
+      const tgPhoto = getTelegramUserPhotoUrl();
+      const next: AvatarsMap = {
+        zhenya: incoming.zhenya || prev.zhenya || (tgMember === 'zhenya' ? tgPhoto : ''),
+        alisa: incoming.alisa || prev.alisa || (tgMember === 'alisa' ? tgPhoto : ''),
+      };
+      storeCachedAvatars(next);
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -218,6 +274,7 @@ export function App() {
         try {
           const res = await authenticateWithTelegram(getTelegramWebApp()!.initData);
           if (!cancelled && res.ok && res.customToken && res.member) {
+            mergeAvatars(res.avatars);
             await signInWithBackendToken(res.customToken);
             setAuthMember(res.member);
             setActiveProfile(res.member);
@@ -236,6 +293,7 @@ export function App() {
           const res = await authenticateWithCode(urlCode);
           window.history.replaceState({}, '', window.location.pathname);
           if (!cancelled && res.ok && res.customToken && res.member) {
+            mergeAvatars(res.avatars);
             await signInWithBackendToken(res.customToken);
             setAuthMember(res.member);
             setActiveProfile(res.member);
@@ -257,7 +315,24 @@ export function App() {
       cancelled = true;
       unsubAuth();
     };
-  }, []);
+  }, [mergeAvatars]);
+
+  // Fetch live Telegram avatars automatically when signed in (if cache is stale or missing)
+  useEffect(() => {
+    if (authState !== 'signed_in') return;
+    const { fresh, avatars: cached } = readCachedAvatars();
+    if (fresh && cached.zhenya && cached.alisa) return;
+
+    let cancelled = false;
+    void fetchCoupleAvatars(false).then((res) => {
+      if (!cancelled && res.ok && res.avatars) {
+        mergeAvatars(res.avatars);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authState, mergeAvatars]);
 
   // Real-time Firestore subscriptions when signed in
   useEffect(() => {
@@ -299,6 +374,16 @@ export function App() {
   const isDemo = authState === 'demo';
   const actorMember: MemberId = authMember || activeProfile;
 
+  const handleRefreshAvatars = async () => {
+    const res = await fetchCoupleAvatars(true);
+    if (res.ok && res.avatars) {
+      mergeAvatars(res.avatars);
+      showToast('Аватарки обновлены из Telegram');
+    } else {
+      showToast('Не удалось обновить аватарки');
+    }
+  };
+
   const handleCodeLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
@@ -306,6 +391,7 @@ export function App() {
     try {
       const res = await authenticateWithCode(webCodeInput);
       if (res.ok && res.customToken && res.member) {
+        mergeAvatars(res.avatars);
         await signInWithBackendToken(res.customToken);
         setAuthMember(res.member);
         setActiveProfile(res.member);
@@ -369,7 +455,7 @@ export function App() {
       }
     }
     hapticSuccess();
-    showToast('Месяц обновлён');
+    showToast('Обновлено');
   };
 
   const handleAddNextMonth = async () => {
@@ -448,7 +534,7 @@ export function App() {
         createdAt: nowIso,
         note: payload.note.slice(0, 300),
       },
-      `${payerName} добавил(а) ${type === 'food' ? 'чек на еду' : 'новый долг'}:\n<b>${payload.title}</b> — <b>${formatRub(payload.amount)}</b> (долг ${debtorName})${
+      `${payerName} добавил(а) ${type === 'food' ? 'чек' : 'долг'}:\n<b>${payload.title}</b> — <b>${formatRub(payload.amount)}</b> (${debtorName})${
         payload.receiptSummary ? `\n${payload.receiptSummary}` : ''
       }`
     );
@@ -475,71 +561,20 @@ export function App() {
         splitMode: 'deposit',
         settled: true,
         monthKey: nowIso.slice(0, 7),
-        receiptSummary: `Остаток залога: ${formatRub(rem)}`,
+        receiptSummary: `Остаток: ${formatRub(rem)}`,
         receiptItems: [],
         createdBy: actorMember,
         createdAt: nowIso,
         note: payload.note.slice(0, 300),
       },
-      `Взнос по залогу: <b>${formatRub(amount)}</b>.\nОстаток залога: <b>${formatRub(rem)}</b> из ${formatRub(household.deposit.totalTarget)}`
+      `Взнос по залогу: <b>${formatRub(amount)}</b>.\nОстаток: <b>${formatRub(rem)}</b>`
     );
 
     await persistHousehold({
       ...household,
       deposit: { ...household.deposit, paidTotal: newPaid },
     });
-    showToast(`Взнос ${formatRub(amount)} засчитан в залог`);
-  };
-
-  const handleConfirmTransfer = async (payload: {
-    fromUser: MemberId;
-    toUser: MemberId;
-    amount: number;
-    purpose: 'settlement' | 'deposit';
-    label: string;
-  }) => {
-    if (payload.purpose === 'deposit') {
-      await handleDepositPayment({ amount: payload.amount, note: 'Быстрый перевод по СБП' });
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const fromName = household.profiles[payload.fromUser]?.name || payload.fromUser;
-    const toName = household.profiles[payload.toUser]?.name || payload.toUser;
-
-    // If transfer equals exact current net balance, mark open obligations settled cleanly
-    const matchesExactCurrentNet =
-      Math.abs(Math.abs(summary.currentNetZhenyaOwes) - payload.amount) < 0.02 &&
-      ((summary.currentNetZhenyaOwes > 0 && payload.fromUser === 'zhenya') ||
-        (summary.currentNetZhenyaOwes < 0 && payload.fromUser === 'alisa'));
-
-    await addNewEntry(
-      {
-        type: 'payment',
-        title: payload.label,
-        fromUser: payload.fromUser,
-        toUser: payload.toUser,
-        amount: roundMoney(payload.amount),
-        totalCheckAmount: 0,
-        splitMode: 'transfer',
-        settled: matchesExactCurrentNet,
-        monthKey: nowIso.slice(0, 7),
-        receiptSummary: matchesExactCurrentNet ? 'Закрывает текущий взаимозачёт' : 'Частичный перевод',
-        receiptItems: [],
-        createdBy: actorMember,
-        createdAt: nowIso,
-        note: 'Подтверждено в No More Debts',
-      },
-      `${fromName} перевёл(а) ${toName}: <b>${formatRub(payload.amount)}</b> (${payload.label})`
-    );
-
-    if (matchesExactCurrentNet) {
-      // Mark all currently open obligations settled
-      for (const ob of summary.openObligations) {
-        await markObligationSettled(ob, true);
-      }
-    }
-    showToast(`Перевод ${formatRub(payload.amount)} записан`);
+    showToast(`Засчитано в залог: ${formatRub(amount)}`);
   };
 
   const markObligationSettled = async (ob: OpenObligation, silent = false) => {
@@ -574,9 +609,60 @@ export function App() {
       }
       if (!silent) {
         hapticSuccess();
-        showToast('Отмечено оплаченным');
+        showToast('Закрыто');
       }
     }
+  };
+
+  const handleConfirmTransfer = async (payload: {
+    fromUser: MemberId;
+    toUser: MemberId;
+    amount: number;
+    purpose: 'settlement' | 'deposit';
+    label: string;
+  }) => {
+    if (payload.purpose === 'deposit') {
+      await handleDepositPayment({ amount: payload.amount, note: 'Перевод по СБП' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const fromName = household.profiles[payload.fromUser]?.name || payload.fromUser;
+    const toName = household.profiles[payload.toUser]?.name || payload.toUser;
+
+    // Settle all open obligations when the transfer covers the current net balance
+    const matchesCurrentNet =
+      Math.abs(summary.currentNetZhenyaOwes) > 0 &&
+      Math.abs(Math.abs(summary.currentNetZhenyaOwes) - payload.amount) < 0.02 &&
+      ((summary.currentNetZhenyaOwes > 0 && payload.fromUser === 'zhenya') ||
+        (summary.currentNetZhenyaOwes < 0 && payload.fromUser === 'alisa'));
+
+    await addNewEntry(
+      {
+        type: 'payment',
+        title: payload.label,
+        fromUser: payload.fromUser,
+        toUser: payload.toUser,
+        amount: roundMoney(payload.amount),
+        totalCheckAmount: 0,
+        splitMode: 'transfer',
+        settled: matchesCurrentNet,
+        monthKey: nowIso.slice(0, 7),
+        receiptSummary: matchesCurrentNet ? 'Взаимозачёт закрыт' : 'Частичный перевод',
+        receiptItems: [],
+        createdBy: actorMember,
+        createdAt: nowIso,
+        note: 'Перевод по СБП',
+      },
+      `${fromName} → ${toName}: <b>${formatRub(payload.amount)}</b> (${payload.label})`
+    );
+
+    if (matchesCurrentNet) {
+      for (const ob of summary.openObligations) {
+        await markObligationSettled(ob, true);
+      }
+    }
+    showToast(`Перевод ${formatRub(payload.amount)} записан`);
   };
 
   const handleDeleteEntry = async (entry: LedgerEntry) => {
@@ -595,17 +681,17 @@ export function App() {
       });
     }
     hapticImpact('light');
-    showToast('Запись удалена');
+    showToast('Удалено');
   };
 
-  // --- Auth Gate (protects private data on public GitHub Pages) ---
+  // --- Auth Gate ---
   if (authState === 'loading') {
     return (
       <div className="auth-screen">
         <div className="card auth-card" style={{ textAlign: 'center' }}>
           <h1 className="section-title">No More Debts</h1>
           <p className="muted-text" style={{ marginTop: 8 }}>
-            Подключаем синхронизацию…
+            Загружаем данные…
           </p>
         </div>
       </div>
@@ -622,7 +708,7 @@ export function App() {
                 No More Debts
               </h1>
               <p className="muted-text" style={{ marginTop: 6 }}>
-                Личный трекер совместных долгов Жени и Алисы. Все данные и реквизиты защищены и синхронизируются только для участников пары.
+                Личный учёт долгов Жени и Алисы.
               </p>
             </div>
 
@@ -632,12 +718,12 @@ export function App() {
               onClick={() => openExternalUrl(`https://t.me/${BOT_USERNAME}`)}
             >
               <ExternalLink size={18} aria-hidden="true" />
-              Открыть в Telegram (@{BOT_USERNAME})
+              Открыть в Telegram
             </button>
 
             <form className="form-stack" onSubmit={handleCodeLogin}>
               <div className="field">
-                <label htmlFor="web-code">Вход в браузере по коду из команды /web в боте</label>
+                <label htmlFor="web-code">Код входа из команды /web в боте</label>
                 <input
                   id="web-code"
                   type="text"
@@ -663,12 +749,12 @@ export function App() {
                 className="btn btn-secondary"
                 disabled={authSubmitting || webCodeInput.length < 6}
               >
-                {authSubmitting ? 'Проверяем код…' : 'Войти по коду'}
+                {authSubmitting ? 'Проверяем…' : 'Войти по коду'}
               </button>
             </form>
 
             <button type="button" className="btn btn-ghost" onClick={enterDemoMode}>
-              Посмотреть демо-интерфейс (без личных данных)
+              Открыть демо
             </button>
           </div>
         </main>
@@ -676,63 +762,67 @@ export function App() {
     );
   }
 
-  // --- Compute Header Copy from Active Profile's Perspective ---
-  const netCurrent = summary.currentNetZhenyaOwes; // >0 means Zhenya owes Alisa
-  const netTotal = summary.totalWithDepositZhenyaOwes;
+  // --- Bilateral Current Balance (Clear & Intuitive, Separate from Deposit) ---
+  const netCurrent = summary.currentNetZhenyaOwes; // >0 Zhenya owes Alisa; <0 Alisa owes Zhenya
+  const netAbs = Math.abs(netCurrent);
   const zhenyaName = household.profiles.zhenya?.name || 'Женя';
   const alisaName = household.profiles.alisa?.name || 'Алиса';
 
-  let balanceHeadline = 'Вы в расчёте';
-  let balancePrimaryValue = 0;
+  let balanceHeadline = 'Текущие расчёты закрыты';
   let defaultTransferTo: MemberId = getPartner(activeProfile);
 
-  if (Math.abs(netTotal) < 0.01) {
-    balanceHeadline = 'Все долги закрыты';
-    balancePrimaryValue = 0;
-  } else if (netTotal > 0) {
-    balancePrimaryValue = netTotal;
+  if (netCurrent > 0.005) {
     defaultTransferTo = 'alisa';
     balanceHeadline =
-      activeProfile === 'zhenya'
-        ? `Ты должен Алисе`
-        : `${zhenyaName} должен тебе`;
-  } else {
-    balancePrimaryValue = Math.abs(netTotal);
+      activeProfile === 'zhenya' ? `К переводу Алисе` : `${zhenyaName} переводит тебе`;
+  } else if (netCurrent < -0.005) {
     defaultTransferTo = 'zhenya';
     balanceHeadline =
-      activeProfile === 'alisa'
-        ? `Ты должна Жене`
-        : `${alisaName} должна тебе`;
+      activeProfile === 'alisa' ? `К переводу Жене` : `${alisaName} переводит тебе`;
   }
 
   const navItems: Array<{ id: TabId; label: string; icon: typeof LayoutGrid }> = [
     { id: 'overview', label: 'Сводка', icon: LayoutGrid },
     { id: 'months', label: 'Месяцы', icon: CalendarRange },
     ...(household.settings.foodModeEnabled
-      ? [{ id: 'food' as TabId, label: 'Еда · Тест', icon: ShoppingBasket }]
+      ? [{ id: 'food' as TabId, label: 'Еда', icon: ShoppingBasket }]
       : []),
     { id: 'settings', label: 'Настройки', icon: Settings },
   ];
 
+  const tabTitles: Record<TabId, string> = {
+    overview: household.profiles[activeProfile]?.name || 'Сводка',
+    months: 'Месяцы',
+    food: 'Еда · Тест',
+    settings: 'Настройки',
+  };
+
   const foodEntries = entries.filter((e) => e.type === 'food');
+  const isOverview = tab === 'overview';
 
   return (
     <div className="app-shell">
-      {/* Telegram-profile inspired color-blocked header */}
-      <header className="profile-header">
+      {/* Full Telegram-style hero on Overview; compact bar on inner tabs so content starts immediately */}
+      <header className={`profile-header${isOverview ? '' : ' compact'}`}>
         <HeaderPattern profile={activeProfile} />
         <div className="profile-header-inner">
-          <div className="header-top-row">
+          <div className={`header-top-row${isOverview ? '' : ' compact'}`}>
             <div className="brand-mark">
-              <div className="brand-avatar" aria-hidden="true">
-                {activeProfile === 'alisa' ? 'А' : 'Ж'}
-              </div>
+              <Avatar
+                member={activeProfile}
+                name={household.profiles[activeProfile]?.name || ''}
+                src={avatars[activeProfile]}
+                size={isOverview ? 'md' : 'sm'}
+                onHeader
+              />
               <div className="brand-titles">
-                <span className="brand-wordmark">No More Debts</span>
-                <span className="brand-sub">
-                  @{household.profiles[activeProfile]?.username}
-                  {isDemo ? ' · демо' : ''}
-                </span>
+                <span className="brand-wordmark">{tabTitles[tab]}</span>
+                {isOverview && (
+                  <span className="brand-sub">
+                    @{household.profiles[activeProfile]?.username}
+                    {isDemo ? ' · демо' : ''}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -762,50 +852,63 @@ export function App() {
             </div>
           </div>
 
-          <div className="balance-stage">
-            <p className="balance-caption">{balanceHeadline}</p>
-            <h1 className="balance-amount tabular">{formatRub(balancePrimaryValue)}</h1>
-            <p className="balance-breakdown-line tabular">
-              Текущие платежи: {formatRub(Math.abs(netCurrent))}
-              {netCurrent > 0
-                ? ` (${zhenyaName} → ${alisaName})`
-                : netCurrent < 0
-                ? ` (${alisaName} → ${zhenyaName})`
-                : ''}
-              {' · '}Остаток залога: {formatRub(summary.deposit.remaining)}
-            </p>
-          </div>
+          {isOverview && (
+            <>
+              <div className="balance-stage">
+                <p className="balance-caption">{balanceHeadline}</p>
+                <h1 className="balance-amount tabular">{formatRub(netAbs)}</h1>
+              </div>
 
-          <div className="header-actions">
-            <button
-              type="button"
-              className="btn btn-header-primary"
-              onClick={() => {
-                hapticImpact('light');
-                setTransferPreset({
-                  amount: Math.abs(netCurrent) > 0 ? Math.abs(netCurrent) : summary.deposit.recommendedMonthly,
-                  toUser: defaultTransferTo,
-                  purpose: Math.abs(netCurrent) > 0 ? 'settlement' : 'deposit',
-                  label: Math.abs(netCurrent) > 0 ? 'Перевод по взаимозачёту' : 'Взнос по залогу',
-                });
-                setTransferOpen(true);
-              }}
-            >
-              <ArrowUpRight size={19} aria-hidden="true" />
-              Быстрый перевод
-            </button>
-            <button
-              type="button"
-              className="btn btn-header-secondary"
-              onClick={() => {
-                hapticImpact('light');
-                setDebtModal({ open: true, kind: 'debt' });
-              }}
-            >
-              <Plus size={19} aria-hidden="true" />
-              Долг
-            </button>
-          </div>
+              {/* Two crystal-clear bilateral lines: Zhenya -> Alisa AND Alisa -> Zhenya */}
+              <div className="bilateral-strip" aria-label="Взаимные долги">
+                <div className="bilateral-strip-row">
+                  <span className="bilateral-who">
+                    <Avatar member="zhenya" name={zhenyaName} src={avatars.zhenya} size="xs" onHeader />
+                    <span>{zhenyaName} → {memberDative('alisa')}</span>
+                  </span>
+                  <strong className="tabular">{formatRub(summary.zhenyaOwesCurrentGross)}</strong>
+                </div>
+                <div className="bilateral-strip-row">
+                  <span className="bilateral-who">
+                    <Avatar member="alisa" name={alisaName} src={avatars.alisa} size="xs" onHeader />
+                    <span>{alisaName} → {memberDative('zhenya')}</span>
+                  </span>
+                  <strong className="tabular">{formatRub(summary.alisaOwesCurrentGross)}</strong>
+                </div>
+              </div>
+
+              <div className="header-actions">
+                <button
+                  type="button"
+                  className="btn btn-header-primary"
+                  onClick={() => {
+                    hapticImpact('light');
+                    setTransferPreset({
+                      amount: netAbs > 0 ? netAbs : summary.deposit.recommendedMonthly,
+                      toUser: defaultTransferTo,
+                      purpose: netAbs > 0 ? 'settlement' : 'deposit',
+                      label: netAbs > 0 ? 'Перевод по взаимозачёту' : 'Взнос по залогу',
+                    });
+                    setTransferOpen(true);
+                  }}
+                >
+                  <ArrowUpRight size={18} aria-hidden="true" />
+                  {netAbs > 0 ? `Перевести ${formatRub(netAbs)}` : 'Перевод СБП'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-header-secondary"
+                  onClick={() => {
+                    hapticImpact('light');
+                    setDebtModal({ open: true, kind: 'debt' });
+                  }}
+                >
+                  <Plus size={18} aria-hidden="true" />
+                  Долг
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </header>
 
@@ -838,6 +941,7 @@ export function App() {
           <OverviewTab
             activeProfile={activeProfile}
             household={household}
+            avatars={avatars}
             summary={summary}
             entries={entries}
             onOpenTransfer={(preset) => {
@@ -862,9 +966,14 @@ export function App() {
         {tab === 'months' && (
           <MonthsTab
             household={household}
+            avatars={avatars}
             months={months}
             onUpdateMonth={(m, notifyText) => void persistMonth(m, notifyText)}
             onAddNextMonth={() => void handleAddNextMonth()}
+            onOpenTransfer={(preset) => {
+              setTransferPreset(preset);
+              setTransferOpen(true);
+            }}
           />
         )}
 
@@ -898,6 +1007,7 @@ export function App() {
             authenticatedMember={authMember}
             onChangeColorScheme={setColorScheme}
             onSaveHousehold={persistHousehold}
+            onRefreshAvatars={handleRefreshAvatars}
             onSignOut={() => void handleSignOut()}
             onToast={showToast}
           />
@@ -935,6 +1045,7 @@ export function App() {
         onClose={() => setTransferOpen(false)}
         activeProfile={activeProfile}
         household={household}
+        avatars={avatars}
         preset={transferPreset}
         onConfirmTransfer={handleConfirmTransfer}
         onToast={showToast}

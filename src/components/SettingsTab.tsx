@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
-import { LogOut, ExternalLink } from 'lucide-react';
+import { ExternalLink, LogOut, RefreshCw } from 'lucide-react';
 import type { HouseholdConfig, MemberId } from '../types';
-import { RUSSIAN_BANKS } from '../utils/banks';
+import { openExternalUrl, RUSSIAN_BANKS } from '../utils/banks';
 import { BOT_USERNAME, saveReceiptApiToken } from '../services/backend';
-import { openExternalUrl } from '../utils/banks';
 import { roundMoney } from '../utils/finance';
 
 export type ColorSchemePref = 'system' | 'light' | 'dark';
@@ -15,6 +14,7 @@ interface SettingsTabProps {
   authenticatedMember: MemberId | null;
   onChangeColorScheme: (pref: ColorSchemePref) => void;
   onSaveHousehold: (updated: HouseholdConfig) => Promise<void>;
+  onRefreshAvatars: () => Promise<void>;
   onSignOut: () => void;
   onToast: (msg: string) => void;
 }
@@ -26,6 +26,7 @@ export function SettingsTab({
   authenticatedMember,
   onChangeColorScheme,
   onSaveHousehold,
+  onRefreshAvatars,
   onSignOut,
   onToast,
 }: SettingsTabProps) {
@@ -33,6 +34,7 @@ export function SettingsTab({
   const [receiptTokenInput, setReceiptTokenInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [savingToken, setSavingToken] = useState(false);
+  const [refreshingAvatars, setRefreshingAvatars] = useState(false);
 
   useEffect(() => {
     setDraft(household);
@@ -60,15 +62,32 @@ export function SettingsTab({
       setDraft((prev) => ({ ...prev, tariff: { ...prev.tariff, setupFeeDate: raw } }));
       return;
     }
-    const num = key === 'promoMonths' ? Math.max(0, Math.min(24, parseInt(raw, 10) || 0)) : Math.max(0, roundMoney(parseFloat(raw.replace(',', '.')) || 0));
+    const num =
+      key === 'promoMonths'
+        ? Math.max(0, Math.min(24, parseInt(raw, 10) || 0))
+        : Math.max(0, roundMoney(parseFloat(raw.replace(',', '.')) || 0));
     setDraft((prev) => ({ ...prev, tariff: { ...prev.tariff, [key]: num } }));
   };
 
   const handleSaveAll = async (e: React.FormEvent) => {
     e.preventDefault();
+    for (const m of ['zhenya', 'alisa'] as const) {
+      const link = String(draft.profiles[m].paymentLink || '').trim();
+      if (link && !link.startsWith('https://')) {
+        onToast('Ссылка для перевода должна начинаться с https://');
+        return;
+      }
+    }
     setSaving(true);
     try {
-      await onSaveHousehold(draft);
+      const cleaned: HouseholdConfig = {
+        ...draft,
+        profiles: {
+          zhenya: { ...draft.profiles.zhenya, paymentLink: String(draft.profiles.zhenya.paymentLink || '').trim() },
+          alisa: { ...draft.profiles.alisa, paymentLink: String(draft.profiles.alisa.paymentLink || '').trim() },
+        },
+      };
+      await onSaveHousehold(cleaned);
       onToast('Настройки сохранены');
     } finally {
       setSaving(false);
@@ -77,7 +96,7 @@ export function SettingsTab({
 
   const handleSaveReceiptToken = async () => {
     if (isDemo) {
-      onToast('Войдите через Telegram-бота, чтобы сохранить токен на сервере');
+      onToast('Войдите через бота, чтобы сохранить токен');
       return;
     }
     setSavingToken(true);
@@ -91,7 +110,7 @@ export function SettingsTab({
         setDraft(next);
         await onSaveHousehold(next);
         setReceiptTokenInput('');
-        onToast(res.hasReceiptToken ? 'Токен чеков ФНС сохранён на сервере' : 'Токен чеков удалён');
+        onToast(res.hasReceiptToken ? 'Токен чеков сохранён' : 'Токен чеков удалён');
       } else {
         onToast(res.error || 'Не удалось сохранить токен');
       }
@@ -106,39 +125,36 @@ export function SettingsTab({
       <section className="card" aria-labelledby="pref-heading">
         <div className="card-header">
           <h2 id="pref-heading" className="section-title">
-            Оформление и режимы
+            Внешний вид
           </h2>
         </div>
 
         <div className="form-stack">
-          <div className="field">
-            <span className="stat-label">Цветовая тема интерфейса</span>
-            <div className="segmented" role="radiogroup" aria-label="Тема оформления">
-              {(
-                [
-                  ['system', 'Система'],
-                  ['light', 'Светлая'],
-                  ['dark', 'Тёмная'],
-                ] as const
-              ).map(([val, label]) => (
-                <label key={val} className="segmented-option">
-                  <input
-                    type="radio"
-                    name="color-scheme-pref"
-                    className="visually-hidden"
-                    checked={colorScheme === val}
-                    onChange={() => onChangeColorScheme(val)}
-                  />
-                  {label}
-                </label>
-              ))}
-            </div>
+          <div className="segmented" role="radiogroup" aria-label="Тема оформления">
+            {(
+              [
+                ['system', 'Система'],
+                ['light', 'Светлая'],
+                ['dark', 'Тёмная'],
+              ] as const
+            ).map(([val, label]) => (
+              <label key={val} className="segmented-option">
+                <input
+                  type="radio"
+                  name="color-scheme-pref"
+                  className="visually-hidden"
+                  checked={colorScheme === val}
+                  onChange={() => onChangeColorScheme(val)}
+                />
+                {label}
+              </label>
+            ))}
           </div>
 
           <label className="switch-row">
             <span className="row-main">
-              <span className="row-title">Тестовый режим «Еда» и QR-чеки</span>
-              <span className="row-sub">Показывать вкладку продуктов и сканер чеков ФНС</span>
+              <span className="row-title">Раздел «Еда · Тест»</span>
+              <span className="row-sub">Продукты и сканер QR-чеков</span>
             </span>
             <input
               type="checkbox"
@@ -157,36 +173,25 @@ export function SettingsTab({
         </div>
       </section>
 
-      {/* Profiles & Payment Requisites */}
+      {/* Requisites & Personal SBP Links */}
       <section className="card" aria-labelledby="req-heading">
         <div className="card-header">
           <h2 id="req-heading" className="section-title">
-            Реквизиты для быстрых переводов
+            Реквизиты и СБП
           </h2>
         </div>
-        <p className="muted-text" style={{ marginBottom: 12 }}>
-          Хранятся только в вашей приватной базе Firebase, в публичном коде их нет.
-        </p>
 
         <div className="form-stack">
           {(['zhenya', 'alisa'] as const).map((member) => {
             const p = draft.profiles[member];
             return (
-              <fieldset
-                key={member}
-                style={{
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 'var(--radius-control)',
-                  padding: '12px 14px',
-                  margin: 0,
-                }}
-              >
-                <legend style={{ fontWeight: 700, padding: '0 6px', fontSize: 'var(--text-body)' }}>
+              <fieldset key={member} className="profile-fieldset">
+                <legend className="profile-legend">
                   {p.name} (@{p.username})
                 </legend>
                 <div className="form-stack">
                   <div className="field">
-                    <label htmlFor={`phone-${member}`}>Телефон для СБП</label>
+                    <label htmlFor={`phone-${member}`}>Телефон</label>
                     <input
                       id={`phone-${member}`}
                       type="tel"
@@ -199,7 +204,7 @@ export function SettingsTab({
                   </div>
                   <div className="field-grid-2">
                     <div className="field">
-                      <label htmlFor={`bank-${member}`}>Банк для получения</label>
+                      <label htmlFor={`bank-${member}`}>Банк получения</label>
                       <select
                         id={`bank-${member}`}
                         value={p.bank}
@@ -213,7 +218,7 @@ export function SettingsTab({
                       </select>
                     </div>
                     <div className="field">
-                      <label htmlFor={`sendbank-${member}`}>Основной банк оплаты</label>
+                      <label htmlFor={`sendbank-${member}`}>Банк оплаты</label>
                       <select
                         id={`sendbank-${member}`}
                         value={p.sendingBank}
@@ -227,270 +232,314 @@ export function SettingsTab({
                       </select>
                     </div>
                   </div>
+                  <div className="field">
+                    <label htmlFor={`paylink-${member}`}>Личная ссылка СБП / банка (необязательно)</label>
+                    <input
+                      id={`paylink-${member}`}
+                      type="url"
+                      placeholder="https://qr.nspk.ru/... или https://www.tbank.ru/rm/..."
+                      value={p.paymentLink || ''}
+                      onChange={(e) => updateProfile(member, { paymentLink: e.target.value })}
+                    />
+                  </div>
                 </div>
               </fieldset>
             );
           })}
-        </div>
-      </section>
-
-      {/* Apartment Details */}
-      <section className="card" aria-labelledby="apt-heading">
-        <div className="card-header">
-          <h2 id="apt-heading" className="section-title">
-            Квартира и договор
-          </h2>
-        </div>
-
-        <div className="form-stack">
-          <div className="field">
-            <label htmlFor="apt-addr">Адрес</label>
-            <input
-              id="apt-addr"
-              type="text"
-              value={draft.apartment.address}
-              onChange={(e) => updateApartment({ address: e.target.value })}
-            />
-          </div>
-          <div className="field-grid-2">
-            <div className="field">
-              <label htmlFor="apt-ent">Подъезд</label>
-              <input
-                id="apt-ent"
-                type="text"
-                value={draft.apartment.entrance}
-                onChange={(e) => updateApartment({ entrance: e.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="apt-floor">Этаж</label>
-              <input
-                id="apt-floor"
-                type="text"
-                value={draft.apartment.floor}
-                onChange={(e) => updateApartment({ floor: e.target.value })}
-              />
-            </div>
-          </div>
-          <div className="field-grid-2">
-            <div className="field">
-              <label htmlFor="apt-flat">Квартира</label>
-              <input
-                id="apt-flat"
-                type="text"
-                value={draft.apartment.flat}
-                onChange={(e) => updateApartment({ flat: e.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="apt-landlord">Хозяйка</label>
-              <input
-                id="apt-landlord"
-                type="text"
-                value={draft.apartment.landlordName}
-                onChange={(e) => updateApartment({ landlordName: e.target.value })}
-              />
-            </div>
-          </div>
-          <div className="field-grid-2">
-            <div className="field">
-              <label htmlFor="apt-date">Дата договора</label>
-              <input
-                id="apt-date"
-                type="date"
-                value={draft.apartment.contractDate}
-                onChange={(e) => updateApartment({ contractDate: e.target.value })}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="apt-day">Расчётный день</label>
-              <input
-                id="apt-day"
-                type="text"
-                inputMode="numeric"
-                value={draft.apartment.billingDay}
-                onChange={(e) =>
-                  updateApartment({
-                    billingDay: Math.max(1, Math.min(31, parseInt(e.target.value, 10) || 20)),
-                  })
-                }
-              />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Editable Rent & MTS Internet Tariff */}
-      <section className="card" aria-labelledby="tariff-heading">
-        <div className="card-header">
-          <h2 id="tariff-heading" className="section-title">
-            Тарифы аренды и интернета МТС
-          </h2>
-        </div>
-
-        <div className="form-stack">
-          <div className="field-grid-2">
-            <div className="field">
-              <label htmlFor="t-rent">Аренда в месяц (₽)</label>
-              <input
-                id="t-rent"
-                type="text"
-                inputMode="decimal"
-                value={draft.tariff.rentTotal}
-                onChange={(e) => updateTariff('rentTotal', e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="t-router">Аренда роутера (₽)</label>
-              <input
-                id="t-router"
-                type="text"
-                inputMode="decimal"
-                value={draft.tariff.routerRent}
-                onChange={(e) => updateTariff('routerRent', e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="field-grid-2">
-            <div className="field">
-              <label htmlFor="t-zf">РИИЛ Плюс полный (₽)</label>
-              <input
-                id="t-zf"
-                type="text"
-                inputMode="decimal"
-                value={draft.tariff.mtsZhenyaFull}
-                onChange={(e) => updateTariff('mtsZhenyaFull', e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="t-zp">РИИЛ Плюс акция −50% (₽)</label>
-              <input
-                id="t-zp"
-                type="text"
-                inputMode="decimal"
-                value={draft.tariff.mtsZhenyaPromo}
-                onChange={(e) => updateTariff('mtsZhenyaPromo', e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="field-grid-2">
-            <div className="field">
-              <label htmlFor="t-bf">Дома Хорошо полный (₽)</label>
-              <input
-                id="t-bf"
-                type="text"
-                inputMode="decimal"
-                value={draft.tariff.mtsBaseFull}
-                onChange={(e) => updateTariff('mtsBaseFull', e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="t-bp">Дома Хорошо акция (₽)</label>
-              <input
-                id="t-bp"
-                type="text"
-                inputMode="decimal"
-                value={draft.tariff.mtsBasePromo}
-                onChange={(e) => updateTariff('mtsBasePromo', e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="field-grid-2">
-            <div className="field">
-              <label htmlFor="t-setup">Монтаж и подключение (₽)</label>
-              <input
-                id="t-setup"
-                type="text"
-                inputMode="decimal"
-                value={draft.tariff.setupFee}
-                onChange={(e) => updateTariff('setupFee', e.target.value)}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="t-promo-m">Месяцев по акции</label>
-              <input
-                id="t-promo-m"
-                type="text"
-                inputMode="numeric"
-                value={draft.tariff.promoMonths}
-                onChange={(e) => updateTariff('promoMonths', e.target.value)}
-              />
-            </div>
-          </div>
 
           <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving ? 'Сохраняем…' : 'Сохранить настройки'}
+            {saving ? 'Сохраняем…' : 'Сохранить изменения'}
           </button>
         </div>
       </section>
 
-      {/* Optional proverkacheka.com API token for itemized QR receipts */}
-      <section className="card" aria-labelledby="receipt-api-heading">
-        <div className="card-header">
-          <h2 id="receipt-api-heading" className="section-title">
-            Автозагрузка товаров из QR-чеков
-          </h2>
-          <p className="section-meta">
-            {draft.settings.hasReceiptToken ? 'Подключён' : 'Не задан'}
-          </p>
-        </div>
-        <p className="muted-text" style={{ marginBottom: 12 }}>
-          Без токена сканер QR сразу берёт дату и сумму чека, а товары можно импортировать из JSON «Проверки чеков» или текстом из банка. Если добавить токен proverkacheka.com — список товаров загрузится сразу после сканирования QR.
-        </p>
-        <div className="form-stack">
-          <div className="field">
-            <label htmlFor="receipt-token">Токен proverkacheka.com (хранится приватно на сервере)</label>
-            <input
-              id="receipt-token"
-              type="password"
-              autoComplete="off"
-              placeholder={draft.settings.hasReceiptToken ? '•••••••• (введите новый для замены)' : 'Вставьте токен…'}
-              value={receiptTokenInput}
-              onChange={(e) => setReceiptTokenInput(e.target.value)}
-            />
+      {/* Collapsible Tariffs & Apartment (keeps Settings super clean!) */}
+      <section className="card card-compact-details" aria-labelledby="tariff-heading">
+        <details className="disclosure">
+          <summary className="disclosure-summary">
+            <span id="tariff-heading" className="section-title">
+              Тарифы аренды и МТС
+            </span>
+            <span className="section-meta">Изменить</span>
+          </summary>
+
+          <div className="disclosure-body form-stack">
+            <div className="field-grid-2">
+              <div className="field">
+                <label htmlFor="t-rent">Аренда (₽)</label>
+                <input
+                  id="t-rent"
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.tariff.rentTotal}
+                  onChange={(e) => updateTariff('rentTotal', e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="t-router">Роутер (₽)</label>
+                <input
+                  id="t-router"
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.tariff.routerRent}
+                  onChange={(e) => updateTariff('routerRent', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="field-grid-2">
+              <div className="field">
+                <label htmlFor="t-zf">РИИЛ Плюс (₽)</label>
+                <input
+                  id="t-zf"
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.tariff.mtsZhenyaFull}
+                  onChange={(e) => updateTariff('mtsZhenyaFull', e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="t-zp">РИИЛ Плюс −50% (₽)</label>
+                <input
+                  id="t-zp"
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.tariff.mtsZhenyaPromo}
+                  onChange={(e) => updateTariff('mtsZhenyaPromo', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="field-grid-2">
+              <div className="field">
+                <label htmlFor="t-bf">Дома Хорошо (₽)</label>
+                <input
+                  id="t-bf"
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.tariff.mtsBaseFull}
+                  onChange={(e) => updateTariff('mtsBaseFull', e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="t-bp">Дома Хорошо −50% (₽)</label>
+                <input
+                  id="t-bp"
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.tariff.mtsBasePromo}
+                  onChange={(e) => updateTariff('mtsBasePromo', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="field-grid-2">
+              <div className="field">
+                <label htmlFor="t-setup">Монтаж (₽)</label>
+                <input
+                  id="t-setup"
+                  type="text"
+                  inputMode="decimal"
+                  value={draft.tariff.setupFee}
+                  onChange={(e) => updateTariff('setupFee', e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="t-promo-m">Месяцев акции</label>
+                <input
+                  id="t-promo-m"
+                  type="text"
+                  inputMode="numeric"
+                  value={draft.tariff.promoMonths}
+                  onChange={(e) => updateTariff('promoMonths', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Сохраняем…' : 'Сохранить тарифы'}
+            </button>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={savingToken}
-            onClick={handleSaveReceiptToken}
-          >
-            {savingToken ? 'Сохраняем…' : receiptTokenInput.trim() ? 'Сохранить токен' : 'Очистить токен'}
-          </button>
-        </div>
+        </details>
       </section>
 
-      {/* Telegram Bot & Session */}
+      <section className="card card-compact-details" aria-labelledby="apt-heading">
+        <details className="disclosure">
+          <summary className="disclosure-summary">
+            <span id="apt-heading" className="section-title">
+              Квартира и договор
+            </span>
+            <span className="section-meta">{draft.apartment.billingDay}-е число</span>
+          </summary>
+
+          <div className="disclosure-body form-stack">
+            <div className="field">
+              <label htmlFor="apt-addr">Адрес</label>
+              <input
+                id="apt-addr"
+                type="text"
+                value={draft.apartment.address}
+                onChange={(e) => updateApartment({ address: e.target.value })}
+              />
+            </div>
+            <div className="field-grid-2">
+              <div className="field">
+                <label htmlFor="apt-ent">Подъезд</label>
+                <input
+                  id="apt-ent"
+                  type="text"
+                  value={draft.apartment.entrance}
+                  onChange={(e) => updateApartment({ entrance: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="apt-floor">Этаж</label>
+                <input
+                  id="apt-floor"
+                  type="text"
+                  value={draft.apartment.floor}
+                  onChange={(e) => updateApartment({ floor: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="field-grid-2">
+              <div className="field">
+                <label htmlFor="apt-flat">Квартира</label>
+                <input
+                  id="apt-flat"
+                  type="text"
+                  value={draft.apartment.flat}
+                  onChange={(e) => updateApartment({ flat: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="apt-landlord">Хозяйка</label>
+                <input
+                  id="apt-landlord"
+                  type="text"
+                  value={draft.apartment.landlordName}
+                  onChange={(e) => updateApartment({ landlordName: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="field-grid-2">
+              <div className="field">
+                <label htmlFor="apt-date">Дата договора</label>
+                <input
+                  id="apt-date"
+                  type="date"
+                  value={draft.apartment.contractDate}
+                  onChange={(e) => updateApartment({ contractDate: e.target.value })}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="apt-day">Расчётный день</label>
+                <input
+                  id="apt-day"
+                  type="text"
+                  inputMode="numeric"
+                  value={draft.apartment.billingDay}
+                  onChange={(e) =>
+                    updateApartment({
+                      billingDay: Math.max(1, Math.min(31, parseInt(e.target.value, 10) || 20)),
+                    })
+                  }
+                />
+              </div>
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              {saving ? 'Сохраняем…' : 'Сохранить квартиру'}
+            </button>
+          </div>
+        </details>
+      </section>
+
+      <section className="card card-compact-details" aria-labelledby="receipt-api-heading">
+        <details className="disclosure">
+          <summary className="disclosure-summary">
+            <span id="receipt-api-heading" className="section-title">
+              Токен чеков ФНС
+            </span>
+            <span className="section-meta">
+              {draft.settings.hasReceiptToken ? 'Подключён' : 'Не задан'}
+            </span>
+          </summary>
+
+          <div className="disclosure-body form-stack">
+            <p className="muted-text">
+              Необязательно: токен proverkacheka.com подгружает список товаров сразу по QR.
+            </p>
+            <div className="field">
+              <label htmlFor="receipt-token">Токен</label>
+              <input
+                id="receipt-token"
+                type="password"
+                autoComplete="off"
+                placeholder={draft.settings.hasReceiptToken ? '••••••••' : 'Вставьте токен…'}
+                value={receiptTokenInput}
+                onChange={(e) => setReceiptTokenInput(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingToken}
+              onClick={handleSaveReceiptToken}
+            >
+              {savingToken ? 'Сохраняем…' : receiptTokenInput.trim() ? 'Сохранить токен' : 'Очистить токен'}
+            </button>
+          </div>
+        </details>
+      </section>
+
+      {/* Telegram Bot, Live Avatars Refresh & Session */}
       <section className="card" aria-labelledby="bot-heading">
         <div className="card-header">
           <h2 id="bot-heading" className="section-title">
-            Telegram-бот и синхронизация
+            Telegram и аккаунт
           </h2>
-          <p className="section-meta">
+          <span className="section-meta">
             {isDemo
-              ? 'Демо-режим'
-              : `Синхронизация: ${authenticatedMember === 'alisa' ? 'Алиса' : 'Женя'}`}
-          </p>
+              ? 'Демо'
+              : authenticatedMember === 'alisa'
+              ? 'Алиса'
+              : 'Женя'}
+          </span>
         </div>
-        <p className="muted-text" style={{ marginBottom: 12 }}>
-          Бот @{BOT_USERNAME} присылает уведомления о новых долгах, переводах и чеках, выдаёт код /web для браузера и принимает быстрые траты в чат («+1200 продукты», «залог 5000»).
-        </p>
-        <div className="field-grid-2">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() => openExternalUrl(`https://t.me/${BOT_USERNAME}`)}
-          >
-            <ExternalLink size={17} aria-hidden="true" />
-            Открыть бота
-          </button>
-          <button type="button" className="btn btn-danger-ghost" onClick={onSignOut}>
-            <LogOut size={17} aria-hidden="true" />
-            {isDemo ? 'Выйти из демо' : 'Выйти'}
-          </button>
+
+        <div className="form-stack">
+          {!isDemo && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={refreshingAvatars}
+              onClick={async () => {
+                setRefreshingAvatars(true);
+                try {
+                  await onRefreshAvatars();
+                } finally {
+                  setRefreshingAvatars(false);
+                }
+              }}
+            >
+              <RefreshCw size={16} aria-hidden="true" />
+              {refreshingAvatars ? 'Обновляем фото…' : 'Обновить аватарки из Telegram'}
+            </button>
+          )}
+          <div className="field-grid-2">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => openExternalUrl(`https://t.me/${BOT_USERNAME}`)}
+            >
+              <ExternalLink size={16} aria-hidden="true" />
+              Бот
+            </button>
+            <button type="button" className="btn btn-danger-ghost" onClick={onSignOut}>
+              <LogOut size={16} aria-hidden="true" />
+              Выйти
+            </button>
+          </div>
         </div>
       </section>
     </form>

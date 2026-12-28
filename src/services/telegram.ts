@@ -8,6 +8,7 @@ export interface TelegramWebApp {
       username?: string;
       first_name?: string;
       last_name?: string;
+      photo_url?: string;
     };
   };
   colorScheme?: 'light' | 'dark';
@@ -55,6 +56,10 @@ export function detectMemberFromTelegramUnsafe(): MemberId | null {
   if (username === 'ratnejal') return 'zhenya';
   if (username === 'no_more_really') return 'alisa';
   return null;
+}
+
+export function getTelegramUserPhotoUrl(): string {
+  return getTelegramWebApp()?.initDataUnsafe?.user?.photo_url || '';
 }
 
 export function canUseNativeTgQrScanner(): boolean {

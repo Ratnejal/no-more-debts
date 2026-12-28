@@ -30,6 +30,7 @@ rules_version = '2';
 //           - phone: string (0..30)
 //           - bank: string (0..50)
 //           - sendingBank: string (0..50)
+//           - paymentLink: string (optional, 0..300; must be '' or match '^https://.*')
 //   - deposit: map (required)
 //       - totalTarget: number (0..10000000)
 //       - paidTotal: number (0..10000000)
@@ -181,8 +182,20 @@ service cloud.firestore {
              isBoundedInt(apt.billingDay, 1, 31);
     }
 
+    function isValidOptionalPaymentLink(mapData) {
+      return !('paymentLink' in mapData) ||
+             (mapData.paymentLink is string &&
+              mapData.paymentLink.size() <= 300 &&
+              (mapData.paymentLink == '' ||
+               mapData.paymentLink.matches('^https://.*')));
+    }
+
     function isValidProfile(profile, expectedId) {
-      return hasExactKeys(profile, [
+      return profile is map &&
+             profile.keys().hasOnly([
+               'id', 'name', 'username', 'phone', 'bank', 'sendingBank', 'paymentLink'
+             ]) &&
+             profile.keys().hasAll([
                'id', 'name', 'username', 'phone', 'bank', 'sendingBank'
              ]) &&
              profile.id is string &&
@@ -191,7 +204,8 @@ service cloud.firestore {
              isBoundedString(profile.username, 0, 50) &&
              isBoundedString(profile.phone, 0, 30) &&
              isBoundedString(profile.bank, 0, 50) &&
-             isBoundedString(profile.sendingBank, 0, 50);
+             isBoundedString(profile.sendingBank, 0, 50) &&
+             isValidOptionalPaymentLink(profile);
     }
 
     function isValidProfiles(profiles) {

@@ -16,6 +16,10 @@ export function getPartner(member: MemberId): MemberId {
   return member === 'zhenya' ? 'alisa' : 'zhenya';
 }
 
+export function memberDative(member: MemberId): string {
+  return member === 'zhenya' ? 'Жене' : 'Алисе';
+}
+
 export function formatRub(amount: number, showSign = false): string {
   const rounded = roundMoney(amount);
   const abs = Math.abs(rounded);
@@ -49,12 +53,35 @@ const MONTH_NAMES_RU = [
   'Декабрь',
 ];
 
+const MONTH_NAMES_SHORT_RU = [
+  'Янв',
+  'Фев',
+  'Мар',
+  'Апр',
+  'Май',
+  'Июн',
+  'Июл',
+  'Авг',
+  'Сен',
+  'Окт',
+  'Ноя',
+  'Дек',
+];
+
 export function formatMonthLabel(monthKey: string): string {
   const m = monthKey.match(/^(\d{4})-(\d{2})$/);
   if (!m) return monthKey;
   const year = Number(m[1]);
   const monthIdx = Number(m[2]) - 1;
   return `${MONTH_NAMES_RU[monthIdx] || m[2]} ${year}`;
+}
+
+export function formatShortMonthLabel(monthKey: string): string {
+  const m = monthKey.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return monthKey;
+  const shortYear = m[1].slice(2);
+  const monthIdx = Number(m[2]) - 1;
+  return `${MONTH_NAMES_SHORT_RU[monthIdx] || m[2]} ${shortYear}`;
 }
 
 export function getNextMonthKey(monthKey: string): string {
@@ -168,6 +195,57 @@ export function calcMtsMonthBreakdown(
   };
 }
 
+export interface MonthBalance {
+  zhenyaOwes: number;
+  alisaOwes: number;
+  netZhenyaOwes: number;
+  hasActive: boolean;
+  allSettled: boolean;
+}
+
+export function calcMonthBalance(tariff: TariffConfig, m: MonthRecord): MonthBalance {
+  let zhenyaOwes = 0;
+  let alisaOwes = 0;
+
+  const add = (fromUser: MemberId, amount: number) => {
+    const v = roundMoney(amount);
+    if (v <= 0) return;
+    if (fromUser === 'zhenya') zhenyaOwes = roundMoney(zhenyaOwes + v);
+    else alisaOwes = roundMoney(alisaOwes + v);
+  };
+
+  if (m.rentActive && !m.rentSettled && m.rentTotal > 0) {
+    add(getPartner(m.rentPaidBy), m.rentTotal / 2);
+  }
+  if (!m.utilitiesSettled && m.utilitiesTotal > 0) {
+    add(getPartner(m.utilitiesPaidBy), m.utilitiesTotal / 2);
+  }
+  if (m.internetActive && !m.internetSettled) {
+    const mts = calcMtsMonthBreakdown(
+      tariff,
+      m.monthIndex,
+      m.internetCustomTotal,
+      m.internetCustomBase
+    );
+    add(getPartner(m.internetPaidBy), mts.alisaShare);
+  }
+
+  const hasActive = m.rentActive || m.internetActive || m.utilitiesTotal > 0;
+  const allSettled =
+    hasActive &&
+    (!m.rentActive || m.rentSettled) &&
+    (m.utilitiesTotal === 0 || m.utilitiesSettled) &&
+    (!m.internetActive || m.internetSettled);
+
+  return {
+    zhenyaOwes,
+    alisaOwes,
+    netZhenyaOwes: roundMoney(zhenyaOwes - alisaOwes),
+    hasActive,
+    allSettled,
+  };
+}
+
 export interface DepositForecast {
   totalTarget: number;
   paidTotal: number;
@@ -215,7 +293,7 @@ export function computeBalances(
   // 1. Monthly obligations (rent, utilities, MTS internet)
   const sortedMonths = [...months].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
   for (const m of sortedMonths) {
-    const label = formatMonthLabel(m.monthKey);
+    const label = formatShortMonthLabel(m.monthKey);
 
     if (m.rentActive && !m.rentSettled && m.rentTotal > 0) {
       const share = roundMoney(m.rentTotal / 2);

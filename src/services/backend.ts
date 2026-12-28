@@ -37,7 +37,26 @@ export interface AuthResponse {
   member?: MemberId;
   customToken?: string;
   hasReceiptToken?: boolean;
+  avatars?: Partial<Record<MemberId, string>>;
   error?: string;
+}
+
+export async function fetchCoupleAvatars(
+  forceRefresh = false
+): Promise<{ ok: boolean; avatars?: Partial<Record<MemberId, string>>; error?: string }> {
+  try {
+    const creds = await getAuthCredentials();
+    if (!creds.idToken && !creds.initData) {
+      return { ok: false, error: 'Not authenticated' };
+    }
+    return await postBackend<{ ok: boolean; avatars?: Partial<Record<MemberId, string>>; error?: string }>({
+      action: 'get_avatars',
+      ...creds,
+      forceRefresh,
+    });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 export async function authenticateWithTelegram(initData: string): Promise<AuthResponse> {

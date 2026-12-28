@@ -7,7 +7,10 @@ export interface ProfileInfo {
   phone: string;
   bank: string;
   sendingBank: string;
+  paymentLink?: string;
 }
+
+export type AvatarsMap = Record<MemberId, string>;
 
 export interface ApartmentInfo {
   address: string;

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, ExternalLink } from 'lucide-react';
+import { ArrowUpRight, Check, Copy } from 'lucide-react';
 import { AppDialog } from './AppDialog';
-import type { HouseholdConfig, MemberId } from '../types';
+import { Avatar } from './Avatar';
+import type { AvatarsMap, HouseholdConfig, MemberId } from '../types';
 import {
+  buildSmartTransferUrl,
   copyTextSync,
   findBankOption,
   formatPhoneDisplay,
@@ -25,6 +27,7 @@ interface TransferModalProps {
   onClose: () => void;
   activeProfile: MemberId;
   household: HouseholdConfig;
+  avatars: AvatarsMap;
   preset: TransferPreset | null;
   onConfirmTransfer: (payload: {
     fromUser: MemberId;
@@ -41,6 +44,7 @@ export function TransferModal({
   onClose,
   activeProfile,
   household,
+  avatars,
   preset,
   onConfirmTransfer,
   onToast,
@@ -49,8 +53,7 @@ export function TransferModal({
   const [purpose, setPurpose] = useState<'settlement' | 'deposit'>(preset?.purpose || 'settlement');
   const [amountStr, setAmountStr] = useState('');
   const [senderBankId, setSenderBankId] = useState('tbank');
-  const [copiedPhone, setCopiedPhone] = useState(false);
-  const [copiedSum, setCopiedSum] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'phone' | 'sum' | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -61,46 +64,57 @@ export function TransferModal({
     setAmountStr(preset && preset.amount > 0 ? formatRawAmount(preset.amount) : '');
     const senderProfile = household.profiles[getPartner(target)];
     setSenderBankId(findBankOption(senderProfile?.sendingBank || 'Т-Банк').id);
-    setCopiedPhone(false);
-    setCopiedSum(false);
+    setCopiedKey(null);
   }, [open, preset, activeProfile, household]);
 
   const fromUser = getPartner(toUser);
   const recipient = household.profiles[toUser];
+  const sender = household.profiles[fromUser];
   const normalizedPhone = normalizePhoneForCopy(recipient?.phone || '');
   const displayPhone = formatPhoneDisplay(recipient?.phone || '');
-  const recipientBank = recipient?.bank || 'Т-Банк';
+  const recipientBank = recipient?.bank || (toUser === 'alisa' ? 'Яндекс Пэй' : 'Т-Банк');
   const senderBank = findBankOption(senderBankId);
   const parsedAmount = roundMoney(parseFloat(amountStr.replace(',', '.')) || 0);
 
+  const smartTarget = buildSmartTransferUrl({
+    recipientPaymentLink: recipient?.paymentLink,
+    recipientPhone: recipient?.phone || '',
+    senderBankNameOrId: senderBank.id,
+    amountRub: parsedAmount,
+  });
+
   const handleCopyPhone = () => {
     if (!normalizedPhone) {
-      onToast('Укажите номер телефона в Настройках');
+      onToast('Укажите номер в Настройках');
       return;
     }
-    // Synchronous clipboard call directly inside click handler for iOS Telegram WebView
     copyTextSync(normalizedPhone);
     hapticSuccess();
-    setCopiedPhone(true);
-    onToast(`Номер скопирован · СБП → ${recipientBank}${parsedAmount > 0 ? ` · ${formatRub(parsedAmount)}` : ''}`);
-    setTimeout(() => setCopiedPhone(false), 2400);
+    setCopiedKey('phone');
+    onToast(`Номер скопирован · ${recipientBank}`);
+    setTimeout(() => setCopiedKey(null), 2000);
   };
 
   const handleCopySum = () => {
     if (parsedAmount <= 0) return;
     copyTextSync(formatRawAmount(parsedAmount));
     hapticImpact('light');
-    setCopiedSum(true);
-    onToast(`Сумма ${formatRawAmount(parsedAmount)} скопирована`);
-    setTimeout(() => setCopiedSum(false), 2000);
+    setCopiedKey('sum');
+    onToast(`Сумма ${formatRawAmount(parsedAmount)} ₽ скопирована`);
+    setTimeout(() => setCopiedKey(null), 2000);
   };
 
-  const handleOpenBank = () => {
-    if (normalizedPhone) {
+  const handleLaunchTransfer = () => {
+    // Synchronous copy inside click handler (required on iOS Telegram WebView)
+    if (smartTarget.mode === 'sbp_link') {
+      if (parsedAmount > 0) copyTextSync(formatRawAmount(parsedAmount));
+      onToast(`Открываем ссылку СБП → ${recipient?.name}`);
+    } else if (normalizedPhone) {
       copyTextSync(normalizedPhone);
+      onToast(`Номер скопирован · СБП → ${recipientBank}`);
     }
     hapticImpact('medium');
-    openExternalUrl(senderBank.webUrl);
+    openExternalUrl(smartTarget.url);
   };
 
   const handleConfirm = async () => {
@@ -123,86 +137,145 @@ export function TransferModal({
   };
 
   return (
-    <AppDialog open={open} onClose={onClose} title="Быстрый перевод по СБП">
+    <AppDialog open={open} onClose={onClose} title="Перевод по СБП">
       <div className="form-stack">
+        {/* Recipient toggle with live avatars */}
         <div className="segmented" role="radiogroup" aria-label="Получатель перевода">
-          <label className="segmented-option">
+          <label className="segmented-option segmented-with-avatar">
             <input
               type="radio"
               name="transfer-to"
               className="visually-hidden"
               checked={toUser === 'alisa'}
-              onChange={() => setToUser('alisa')}
+              onChange={() => {
+                setToUser('alisa');
+                setSenderBankId(findBankOption(household.profiles.zhenya?.sendingBank || 'Т-Банк').id);
+              }}
             />
-            Алисе
+            <Avatar member="alisa" name={household.profiles.alisa.name} src={avatars.alisa} size="xs" />
+            <span>Алисе</span>
           </label>
-          <label className="segmented-option">
+          <label className="segmented-option segmented-with-avatar">
             <input
               type="radio"
               name="transfer-to"
               className="visually-hidden"
               checked={toUser === 'zhenya'}
-              onChange={() => setToUser('zhenya')}
+              onChange={() => {
+                setToUser('zhenya');
+                setSenderBankId(findBankOption(household.profiles.alisa?.sendingBank || 'Яндекс Пэй').id);
+              }}
             />
-            Жене
+            <Avatar member="zhenya" name={household.profiles.zhenya.name} src={avatars.zhenya} size="xs" />
+            <span>Жене</span>
           </label>
         </div>
 
-        <div className="transfer-summary">
-          <span className="muted-text">
-            СБП → <strong>{recipientBank}</strong> · {recipient?.name}
-          </span>
-          <span className="body-text tabular" style={{ fontWeight: 700 }}>
-            {displayPhone}
-          </span>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 4 }}>
-            <span className="transfer-big-sum tabular">
-              {parsedAmount > 0 ? formatRub(parsedAmount) : '0 ₽'}
-            </span>
-            {parsedAmount > 0 && (
-              <button type="button" className="btn btn-secondary btn-compact" onClick={handleCopySum}>
-                {copiedSum ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-                {copiedSum ? 'Скопировано' : 'Сумму'}
-              </button>
-            )}
-          </div>
+        {/* Purpose toggle (never truncates like a cramped select) */}
+        <div className="segmented" role="radiogroup" aria-label="Назначение перевода">
+          <label className="segmented-option">
+            <input
+              type="radio"
+              name="transfer-purpose"
+              className="visually-hidden"
+              checked={purpose === 'settlement'}
+              onChange={() => setPurpose('settlement')}
+            />
+            Взаимозачёт
+          </label>
+          <label className="segmented-option">
+            <input
+              type="radio"
+              name="transfer-purpose"
+              className="visually-hidden"
+              checked={purpose === 'deposit'}
+              onChange={() => setPurpose('deposit')}
+            />
+            В счёт залога
+          </label>
         </div>
 
-        <div className="field-grid-2">
-          <div className="field">
-            <label htmlFor="transfer-amount">Сумма перевода (₽)</label>
+        {/* Amount + compact requisites */}
+        <div className="transfer-summary">
+          <div className="transfer-amount-row">
+            <label htmlFor="transfer-amount" className="visually-hidden">
+              Сумма перевода в рублях
+            </label>
             <input
               id="transfer-amount"
+              className="transfer-amount-input tabular"
               type="text"
               inputMode="decimal"
               value={amountStr}
               onChange={(e) => setAmountStr(e.target.value)}
               placeholder="0"
             />
+            <span className="transfer-currency" aria-hidden="true">₽</span>
+            {parsedAmount > 0 && (
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Скопировать сумму"
+                title="Скопировать сумму"
+                onClick={handleCopySum}
+              >
+                {copiedKey === 'sum' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+              </button>
+            )}
           </div>
-          <div className="field">
-            <label htmlFor="transfer-purpose">Назначение</label>
-            <select
-              id="transfer-purpose"
-              value={purpose}
-              onChange={(e) => setPurpose(e.target.value as 'settlement' | 'deposit')}
+
+          <div className="transfer-recipient-line">
+            <div className="row-main">
+              <span className="row-title tabular">{displayPhone}</span>
+              <span className="row-sub">
+                СБП → <strong>{recipientBank}</strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact"
+              onClick={handleCopyPhone}
             >
-              <option value="settlement">Текущий взаимозачёт</option>
-              <option value="deposit">В счёт залога</option>
-            </select>
+              {copiedKey === 'phone' ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+              {copiedKey === 'phone' ? 'Скопировано' : 'Номер'}
+            </button>
           </div>
         </div>
 
-        {/* Step 1: Instant copy phone (primary reliable path on iOS & Android) */}
-        <button type="button" className="btn btn-primary" onClick={handleCopyPhone}>
-          {copiedPhone ? <Check size={18} aria-hidden="true" /> : <Copy size={18} aria-hidden="true" />}
-          {copiedPhone ? 'Номер скопирован' : '1. Скопировать номер для СБП'}
+        {/* 1-tap smart launch button */}
+        <button type="button" className="btn btn-primary" onClick={handleLaunchTransfer}>
+          <ArrowUpRight size={19} aria-hidden="true" />
+          {smartTarget.mode === 'sbp_link'
+            ? `Перевести по ссылке СБП`
+            : `Открыть ${senderBank.name}`}
         </button>
 
-        {/* Optional bank web/app launcher */}
-        <div className="field-grid-2">
-          <div className="field">
-            <label htmlFor="sender-bank">Мой банк</label>
+        <p className="field-hint" style={{ textAlign: 'center', margin: '-6px 0 0' }}>
+          {smartTarget.mode === 'sbp_link'
+            ? `Откроет прямую ссылку ${recipient?.name} · сумма скопируется`
+            : `Номер скопируется сразу — в ${senderBank.name} выбери СБП → ${recipientBank}`}
+        </p>
+
+        {/* Confirm transfer in ledger */}
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={saving || parsedAmount <= 0}
+          onClick={handleConfirm}
+        >
+          <Check size={18} aria-hidden="true" />
+          {saving
+            ? 'Сохраняем…'
+            : `Я перевёл(а) ${parsedAmount > 0 ? formatRub(parsedAmount) : ''}`}
+        </button>
+
+        {/* Secondary bank selector tucked cleanly away */}
+        <details className="calc-details">
+          <summary className="calc-summary">
+            Банк отправителя ({sender?.name}): {senderBank.name}
+          </summary>
+          <div className="field" style={{ paddingTop: 10 }}>
+            <label htmlFor="sender-bank">Выбрать другой банк для открытия</label>
             <select
               id="sender-bank"
               value={senderBankId}
@@ -215,27 +288,7 @@ export function TransferModal({
               ))}
             </select>
           </div>
-          <div className="field" style={{ justifyContent: 'flex-end' }}>
-            <span className="visually-hidden">Открыть банк</span>
-            <button type="button" className="btn btn-secondary" onClick={handleOpenBank}>
-              <ExternalLink size={17} aria-hidden="true" />
-              {senderBank.name}
-            </button>
-          </div>
-        </div>
-
-        {/* Step 2: Confirm transfer */}
-        <button
-          type="button"
-          className="btn btn-secondary"
-          disabled={saving || parsedAmount <= 0}
-          onClick={handleConfirm}
-        >
-          <Check size={18} aria-hidden="true" />
-          {saving
-            ? 'Записываем перевод…'
-            : `2. Я перевёл(а) ${parsedAmount > 0 ? formatRub(parsedAmount) : ''}`}
-        </button>
+        </details>
       </div>
     </AppDialog>
   );

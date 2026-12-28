@@ -6,8 +6,9 @@
  *     - Quick expense & deposit commands in chat ("+1200 ВкусВилл", "залог 5000")
  *     - Always exits with bare `return;` so Telegram never hits GAS 302 redirect loops.
  *  2. Mini App & Web API (?route=api, POST text/plain;charset=utf-8)
- *     - auth_telegram: verifies Telegram WebApp initData HMAC-SHA256 -> mints Firebase Custom Token
- *     - auth_code: verifies 6-digit /web code -> mints Firebase Custom Token
+ *     - auth_telegram: verifies Telegram WebApp initData HMAC-SHA256 -> mints Firebase Custom Token + live avatars
+ *     - auth_code: verifies 6-digit /web code -> mints Firebase Custom Token + live avatars
+ *     - get_avatars: verifies caller -> returns cached Telegram profile photos for both members
  *     - notify: verifies caller -> sends Telegram notification to partner
  *     - receipt_lookup: proxies FNS QR payload to proverkacheka.com (avoids CORS & hides token)
  *     - save_receipt_token: stores proverkacheka.com token in private Script Properties
@@ -60,6 +61,9 @@ function doPost(e) {
     }
     if (action === 'auth_code') {
       return jsonResponse(handleAuthCode_(body, props));
+    }
+    if (action === 'get_avatars') {
+      return jsonResponse(handleGetAvatars_(body, props));
     }
     if (action === 'notify') {
       return jsonResponse(handleNotify_(body, props));
@@ -358,6 +362,7 @@ function handleAuthTelegram_(body, props) {
     member: member,
     customToken: customToken,
     hasReceiptToken: Boolean(props.getProperty('PROVERKACHEKA_TOKEN')),
+    avatars: getCoupleAvatars_(props, false),
   };
 }
 
@@ -386,7 +391,106 @@ function handleAuthCode_(body, props) {
     member: member,
     customToken: customToken,
     hasReceiptToken: Boolean(props.getProperty('PROVERKACHEKA_TOKEN')),
+    avatars: getCoupleAvatars_(props, false),
   };
+}
+
+function handleGetAvatars_(body, props) {
+  var caller = verifyCaller_(body, props);
+  if (!caller) return { ok: false, error: 'Unauthorized' };
+  return {
+    ok: true,
+    avatars: getCoupleAvatars_(props, Boolean(body.forceRefresh)),
+  };
+}
+
+function getCoupleAvatars_(props, forceRefresh) {
+  return {
+    zhenya: getTelegramAvatarDataUri_(props.getProperty('ZHENYA_TG_ID'), 'zhenya', props, forceRefresh),
+    alisa: getTelegramAvatarDataUri_(props.getProperty('ALISA_TG_ID'), 'alisa', props, forceRefresh),
+  };
+}
+
+function getTelegramAvatarDataUri_(tgId, memberKey, props, forceRefresh) {
+  if (!tgId) return '';
+  var cacheKey = 'tg_avatar_v1_' + memberKey;
+  var cache = CacheService.getScriptCache();
+  if (!forceRefresh) {
+    var cached = cache.get(cacheKey);
+    if (cached !== null) {
+      return cached === 'NONE' ? '' : cached;
+    }
+  }
+  try {
+    var botToken = props.getProperty('BOT_TOKEN');
+    if (!botToken) return '';
+    var photosResp = UrlFetchApp.fetch(
+      'https://api.telegram.org/bot' +
+        botToken +
+        '/getUserProfilePhotos?user_id=' +
+        encodeURIComponent(String(tgId)) +
+        '&limit=1',
+      { muteHttpExceptions: true }
+    );
+    if (photosResp.getResponseCode() !== 200) return '';
+    var photosJson = JSON.parse(photosResp.getContentText());
+    if (!photosJson.ok || !photosJson.result || !photosJson.result.photos || !photosJson.result.photos.length) {
+      cache.put(cacheKey, 'NONE', 1800);
+      return '';
+    }
+    var sizes = photosJson.result.photos[0];
+    if (!sizes || !sizes.length) {
+      cache.put(cacheKey, 'NONE', 1800);
+      return '';
+    }
+    // Prefer ~160-320px thumbnail (index 1 if available, else index 0) to stay tiny & crisp
+    var chosen = sizes.length > 1 ? sizes[1] : sizes[0];
+    var fileResp = UrlFetchApp.fetch(
+      'https://api.telegram.org/bot' +
+        botToken +
+        '/getFile?file_id=' +
+        encodeURIComponent(chosen.file_id),
+      { muteHttpExceptions: true }
+    );
+    if (fileResp.getResponseCode() !== 200) return '';
+    var fileJson = JSON.parse(fileResp.getContentText());
+    if (!fileJson.ok || !fileJson.result || !fileJson.result.file_path) return '';
+
+    var imgResp = UrlFetchApp.fetch(
+      'https://api.telegram.org/file/bot' + botToken + '/' + fileJson.result.file_path,
+      { muteHttpExceptions: true }
+    );
+    if (imgResp.getResponseCode() !== 200) return '';
+    var bytes = imgResp.getContent();
+    // Guard CacheService 100KB limit
+    if (bytes.length > 68000 && sizes.length > 1) {
+      var smallResp = UrlFetchApp.fetch(
+        'https://api.telegram.org/bot' +
+          botToken +
+          '/getFile?file_id=' +
+          encodeURIComponent(sizes[0].file_id),
+        { muteHttpExceptions: true }
+      );
+      var smallJson = JSON.parse(smallResp.getContentText());
+      if (smallJson.ok && smallJson.result && smallJson.result.file_path) {
+        var smallImg = UrlFetchApp.fetch(
+          'https://api.telegram.org/file/bot' + botToken + '/' + smallJson.result.file_path,
+          { muteHttpExceptions: true }
+        );
+        if (smallImg.getResponseCode() === 200) {
+          bytes = smallImg.getContent();
+        }
+      }
+    }
+    var dataUri = 'data:image/jpeg;base64,' + Utilities.base64Encode(bytes);
+    if (dataUri.length < 95000) {
+      cache.put(cacheKey, dataUri, 21600); // 6 hours
+    }
+    return dataUri;
+  } catch (err) {
+    console.error('Avatar fetch error for ' + memberKey + ':', err);
+    return '';
+  }
 }
 
 function verifyCaller_(body, props) {

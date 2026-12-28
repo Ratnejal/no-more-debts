@@ -1,26 +1,39 @@
 import { useState } from 'react';
-import { CheckCircle2, Clock, Plus, Wifi, Home, Droplets } from 'lucide-react';
-import type { HouseholdConfig, MemberId, MonthRecord } from '../types';
+import { ArrowUpRight, CheckCircle2, Clock, Droplets, Home, Plus, Wifi } from 'lucide-react';
+import type { AvatarsMap, HouseholdConfig, MemberId, MonthRecord } from '../types';
 import {
+  calcMonthBalance,
   calcMtsMonthBreakdown,
   formatMonthLabel,
   formatRub,
+  formatShortMonthLabel,
   getPartner,
+  memberDative,
   roundMoney,
 } from '../utils/finance';
+import { Avatar } from './Avatar';
 
 interface MonthsTabProps {
   household: HouseholdConfig;
+  avatars: AvatarsMap;
   months: MonthRecord[];
   onUpdateMonth: (month: MonthRecord, notifyText?: string) => void;
   onAddNextMonth: () => void;
+  onOpenTransfer: (preset: {
+    amount: number;
+    toUser: MemberId;
+    purpose: 'settlement' | 'deposit';
+    label: string;
+  }) => void;
 }
 
 export function MonthsTab({
   household,
+  avatars,
   months,
   onUpdateMonth,
   onAddNextMonth,
+  onOpenTransfer,
 }: MonthsTabProps) {
   const sorted = [...months].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
   const [selectedKey, setSelectedKey] = useState<string>(sorted[0]?.monthKey || '2026-12');
@@ -33,10 +46,12 @@ export function MonthsTab({
   if (!activeMonth) {
     return (
       <section className="card">
-        <h2 className="section-title">Ежемесячные платежи</h2>
-        <p className="muted-text">Месяцы ещё не добавлены.</p>
+        <h2 className="section-title">Месяцы</h2>
+        <p className="muted-text" style={{ margin: '8px 0 14px' }}>
+          Месяцы ещё не добавлены.
+        </p>
         <button type="button" className="btn btn-primary" onClick={onAddNextMonth}>
-          Добавить первый месяц
+          Добавить месяц
         </button>
       </section>
     );
@@ -48,9 +63,11 @@ export function MonthsTab({
     activeMonth.internetCustomTotal,
     activeMonth.internetCustomBase
   );
+  const monthBal = calcMonthBalance(household.tariff, activeMonth);
 
   const memberName = (id: MemberId) => household.profiles[id]?.name || id;
-  const memberGenitive = (id: MemberId) => (id === 'zhenya' ? 'Жени' : 'Алисы');
+  const rentDebtor = getPartner(activeMonth.rentPaidBy);
+  const utilDebtor = getPartner(activeMonth.utilitiesPaidBy);
   const rentShare = roundMoney(activeMonth.rentTotal / 2);
   const utilShare = roundMoney(activeMonth.utilitiesTotal / 2);
   const label = formatMonthLabel(activeMonth.monthKey);
@@ -78,176 +95,192 @@ export function MonthsTab({
     setEditingUtilKey(null);
   };
 
+  const netAbs = Math.abs(monthBal.netZhenyaOwes);
+  const netToUser: MemberId = monthBal.netZhenyaOwes >= 0 ? 'alisa' : 'zhenya';
+
   return (
     <>
-      {/* Month selector */}
-      <section className="card" aria-labelledby="months-heading">
-        <div className="card-header">
-          <h2 id="months-heading" className="section-title">
-            Расчётный месяц
-          </h2>
-          <button type="button" className="btn btn-ghost btn-compact" onClick={onAddNextMonth}>
-            <Plus size={16} aria-hidden="true" />
-            Новый месяц
-          </button>
-        </div>
-
-        <div className="field">
-          <label htmlFor="month-select">Выберите месяц (расчётный день — {household.apartment.billingDay}-е число)</label>
-          <select
-            id="month-select"
-            value={activeMonth.monthKey}
-            onChange={(e) => {
-              setSelectedKey(e.target.value);
-              setEditingUtilKey(null);
-            }}
-          >
-            {sorted.map((m) => (
-              <option key={m.monthKey} value={m.monthKey}>
-                {formatMonthLabel(m.monthKey)} ({m.monthIndex}-й мес.)
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <ul className="row-list" style={{ marginTop: 10 }}>
+      {/* Single-row scrollable month strip (replaces redundant select + vertical list) */}
+      <div className="month-strip-wrap">
+        <div className="month-strip" role="tablist" aria-label="Расчётные месяцы">
           {sorted.map((m) => {
-            const hasAnyActive = m.rentActive || m.internetActive || m.utilitiesTotal > 0;
-            const mDone =
-              hasAnyActive &&
-              (!m.rentActive || m.rentSettled) &&
-              (m.utilitiesTotal === 0 || m.utilitiesSettled) &&
-              (!m.internetActive || m.internetSettled);
+            const bal = calcMonthBalance(household.tariff, m);
+            const selected = m.monthKey === activeMonth.monthKey;
             return (
-              <li key={m.monthKey} className="row-item">
-                <div className="row-main">
-                  <span className="row-title">
-                    {formatMonthLabel(m.monthKey)}
-                  </span>
-                  <span className="row-sub">
-                    {m.monthIndex === 1
-                      ? '1-й мес. (акция МТС + монтаж)'
-                      : m.monthIndex <= household.tariff.promoMonths
-                      ? `${m.monthIndex}-й мес. (акция МТС −50%)`
-                      : 'Стандартный месяц'}
-                  </span>
-                </div>
-                <div className="row-right">
-                  <span className={`status-inline ${!hasAnyActive ? 'muted' : mDone ? 'ok' : 'pending'}`}>
-                    {!hasAnyActive ? (
-                      'Запланирован'
-                    ) : mDone ? (
-                      <>
-                        <CheckCircle2 size={15} aria-hidden="true" />
-                        Закрыт
-                      </>
-                    ) : (
-                      <>
-                        <Clock size={15} aria-hidden="true" />
-                        В расчёте
-                      </>
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-compact"
-                    onClick={() => setSelectedKey(m.monthKey)}
-                    aria-pressed={m.monthKey === activeMonth.monthKey}
-                  >
-                    Открыть
-                  </button>
-                </div>
-              </li>
+              <button
+                key={m.monthKey}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                className="month-pill"
+                onClick={() => {
+                  setSelectedKey(m.monthKey);
+                  setEditingUtilKey(null);
+                }}
+              >
+                <span
+                  className={`month-dot ${!bal.hasActive ? 'muted' : bal.allSettled ? 'ok' : 'pending'}`}
+                  aria-hidden="true"
+                />
+                <span>{formatShortMonthLabel(m.monthKey)}</span>
+              </button>
             );
           })}
-        </ul>
-      </section>
+        </div>
+        <button
+          type="button"
+          className="icon-btn month-add-btn"
+          aria-label="Добавить следующий месяц"
+          title="Добавить следующий месяц"
+          onClick={onAddNextMonth}
+        >
+          <Plus size={18} aria-hidden="true" />
+        </button>
+      </div>
 
-      {/* Rent Card */}
-      <section className="card" aria-labelledby="rent-heading">
+      {/* Compact Bilateral Summary for Selected Month */}
+      <section className="card" aria-labelledby="month-summary-heading">
         <div className="card-header">
-          <h2 id="rent-heading" className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <Home size={18} aria-hidden="true" />
-            Аренда · {label}
+          <h2 id="month-summary-heading" className="section-title">
+            {label}
           </h2>
-          <span className={`status-inline ${!activeMonth.rentActive ? 'muted' : activeMonth.rentSettled ? 'ok' : 'pending'}`}>
-            {!activeMonth.rentActive ? (
-              'Ещё не наступила'
-            ) : activeMonth.rentSettled ? (
+          <span className={`status-inline ${!monthBal.hasActive ? 'muted' : monthBal.allSettled ? 'ok' : 'pending'}`}>
+            {!monthBal.hasActive ? (
+              'План'
+            ) : monthBal.allSettled ? (
               <>
                 <CheckCircle2 size={15} aria-hidden="true" />
-                Оплачено
+                Закрыт
               </>
             ) : (
               <>
                 <Clock size={15} aria-hidden="true" />
-                Не оплачено
+                В расчёте
               </>
             )}
           </span>
         </div>
 
-        <ul className="row-list">
-          <li className="row-item">
-            <div className="row-main">
-              <span className="row-title">Полная аренда хозяйке ({household.apartment.landlordName})</span>
-              <span className="row-sub">
-                Переводит {memberName(activeMonth.rentPaidBy)}, доля {memberGenitive(getPartner(activeMonth.rentPaidBy))} — 50%
-              </span>
-            </div>
-            <span className="amount-val tabular">{formatRub(activeMonth.rentTotal)}</span>
-          </li>
-          <li className="row-item">
-            <div className="row-main">
-              <span className="row-title">Доля {memberGenitive(getPartner(activeMonth.rentPaidBy))}</span>
-              <span className="row-sub">Ровно половина от аренды</span>
-            </div>
-            <span className="amount-val tabular">{formatRub(rentShare)}</span>
-          </li>
-        </ul>
+        <div className="bilateral-card-rows">
+          <div className="bilateral-row">
+            <span className="bilateral-who">
+              <Avatar member="zhenya" name={memberName('zhenya')} src={avatars.zhenya} size="xs" />
+              <span>{memberName('zhenya')} → {memberDative('alisa')}</span>
+            </span>
+            <strong className="amount-val tabular">{formatRub(monthBal.zhenyaOwes)}</strong>
+          </div>
+          <div className="bilateral-row">
+            <span className="bilateral-who">
+              <Avatar member="alisa" name={memberName('alisa')} src={avatars.alisa} size="xs" />
+              <span>{memberName('alisa')} → {memberDative('zhenya')}</span>
+            </span>
+            <strong className="amount-val tabular">{formatRub(monthBal.alisaOwes)}</strong>
+          </div>
+        </div>
 
-        <div className="field-grid-2" style={{ marginTop: 12 }}>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() =>
-              onUpdateMonth({
-                ...activeMonth,
-                rentActive: !activeMonth.rentActive,
-                rentSettled: activeMonth.rentActive ? false : activeMonth.rentSettled,
-              })
-            }
-          >
-            {activeMonth.rentActive ? 'Скрыть из долга' : 'Выставить к оплате'}
-          </button>
-          <button
-            type="button"
-            className={activeMonth.rentSettled ? 'btn btn-secondary' : 'btn btn-primary'}
-            disabled={!activeMonth.rentActive}
-            onClick={() =>
-              onUpdateMonth(
-                { ...activeMonth, rentSettled: !activeMonth.rentSettled },
-                !activeMonth.rentSettled
-                  ? `Аренда за ${label} (${formatRub(rentShare)}) отмечена оплаченной`
-                  : undefined
-              )
-            }
-          >
-            {activeMonth.rentSettled ? 'Снять отметку' : 'Отметить оплаченной'}
-          </button>
+        {netAbs > 0 && (
+          <div className="month-net-footer">
+            <div className="row-main">
+              <span className="muted-text">
+                Итог: {memberName(getPartner(netToUser))} → {memberDative(netToUser)}
+              </span>
+              <strong className="amount-val tabular">{formatRub(netAbs)}</strong>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-compact"
+              onClick={() =>
+                onOpenTransfer({
+                  amount: netAbs,
+                  toUser: netToUser,
+                  purpose: 'settlement',
+                  label: `Расчёт за ${label}`,
+                })
+              }
+            >
+              <ArrowUpRight size={16} aria-hidden="true" />
+              Перевести
+            </button>
+          </div>
+        )}
+      </section>
+
+      {/* Rent Card — concise, scannable, single-line buttons */}
+      <section className="card" aria-labelledby="rent-heading">
+        <div className="card-header">
+          <h2 id="rent-heading" className="section-title title-with-icon">
+            <Home size={18} aria-hidden="true" />
+            Аренда
+          </h2>
+          <span className={`status-inline ${!activeMonth.rentActive ? 'muted' : activeMonth.rentSettled ? 'ok' : 'pending'}`}>
+            {!activeMonth.rentActive ? 'Не активна' : activeMonth.rentSettled ? 'Оплачено' : 'К оплате'}
+          </span>
+        </div>
+
+        <div className="bill-main-row">
+          <div className="row-main">
+            <span className="row-title tabular">{formatRub(activeMonth.rentTotal)}</span>
+            <span className="row-sub">
+              {household.apartment.billingDay}-е число · платит {memberName(activeMonth.rentPaidBy)}
+            </span>
+          </div>
+          <div className="row-amount-col">
+            <span className="amount-val tabular">{formatRub(rentShare)}</span>
+            <span className="row-sub">
+              {memberName(rentDebtor)} → {memberDative(activeMonth.rentPaidBy)}
+            </span>
+          </div>
+        </div>
+
+        <div className="bill-actions">
+          {activeMonth.rentActive ? (
+            <>
+              <button
+                type="button"
+                className={activeMonth.rentSettled ? 'btn btn-secondary btn-compact' : 'btn btn-primary btn-compact'}
+                onClick={() =>
+                  onUpdateMonth(
+                    { ...activeMonth, rentSettled: !activeMonth.rentSettled },
+                    !activeMonth.rentSettled
+                      ? `Аренда за ${label} (${formatRub(rentShare)}) отмечена оплаченной`
+                      : undefined
+                  )
+                }
+              >
+                {activeMonth.rentSettled ? 'Оплачено ✓' : 'Оплачено'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-compact"
+                onClick={() =>
+                  onUpdateMonth({ ...activeMonth, rentActive: false, rentSettled: false })
+                }
+              >
+                Убрать
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact"
+              onClick={() => onUpdateMonth({ ...activeMonth, rentActive: true })}
+            >
+              Учесть в месяце
+            </button>
+          )}
         </div>
       </section>
 
       {/* Utilities Card */}
       <section className="card" aria-labelledby="util-heading">
         <div className="card-header">
-          <h2 id="util-heading" className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <h2 id="util-heading" className="section-title title-with-icon">
             <Droplets size={18} aria-hidden="true" />
             Счётчики и ЖКУ
           </h2>
           <span className={`status-inline ${activeMonth.utilitiesTotal === 0 ? 'muted' : activeMonth.utilitiesSettled ? 'ok' : 'pending'}`}>
             {activeMonth.utilitiesTotal === 0
-              ? 'Сумма не внесена'
+              ? 'Не внесено'
               : activeMonth.utilitiesSettled
               ? 'Оплачено'
               : 'К оплате'}
@@ -256,43 +289,45 @@ export function MonthsTab({
 
         {editingUtilKey === activeMonth.monthKey ? (
           <form className="form-stack" onSubmit={saveUtilities}>
-            <div className="field">
-              <label htmlFor="util-sum">Общая сумма по счётчикам / ЖКУ (₽)</label>
-              <input
-                id="util-sum"
-                type="text"
-                inputMode="decimal"
-                placeholder="Например, 4250"
-                value={utilDraft}
-                onChange={(e) => setUtilDraft(e.target.value)}
-                autoFocus
-              />
+            <div className="field-grid-2">
+              <div className="field">
+                <label htmlFor="util-sum">Сумма (₽)</label>
+                <input
+                  id="util-sum"
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="4250"
+                  value={utilDraft}
+                  onChange={(e) => setUtilDraft(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="util-payer">Кто оплатил</label>
+                <select
+                  id="util-payer"
+                  value={activeMonth.utilitiesPaidBy}
+                  onChange={(e) =>
+                    onUpdateMonth({
+                      ...activeMonth,
+                      utilitiesPaidBy: e.target.value as MemberId,
+                    })
+                  }
+                >
+                  <option value="alisa">{memberName('alisa')}</option>
+                  <option value="zhenya">{memberName('zhenya')}</option>
+                </select>
+              </div>
             </div>
             <div className="field">
-              <label htmlFor="util-note">Комментарий (вода, свет и т.д.)</label>
+              <label htmlFor="util-note">Комментарий</label>
               <input
                 id="util-note"
                 type="text"
-                placeholder="Вода + электричество"
+                placeholder="Вода, свет…"
                 value={utilNoteDraft}
                 onChange={(e) => setUtilNoteDraft(e.target.value)}
               />
-            </div>
-            <div className="field">
-              <label htmlFor="util-payer">Кто оплатил квитанцию</label>
-              <select
-                id="util-payer"
-                value={activeMonth.utilitiesPaidBy}
-                onChange={(e) =>
-                  onUpdateMonth({
-                    ...activeMonth,
-                    utilitiesPaidBy: e.target.value as MemberId,
-                  })
-                }
-              >
-                <option value="alisa">{memberName('alisa')}</option>
-                <option value="zhenya">{memberName('zhenya')}</option>
-              </select>
             </div>
             <div className="field-grid-2">
               <button type="button" className="btn btn-secondary" onClick={() => setEditingUtilKey(null)}>
@@ -305,145 +340,162 @@ export function MonthsTab({
           </form>
         ) : (
           <>
-            <ul className="row-list">
-              <li className="row-item">
-                <div className="row-main">
-                  <span className="row-title">Общий счёт за месяц</span>
+            <div className="bill-main-row">
+              <div className="row-main">
+                <span className="row-title tabular">{formatRub(activeMonth.utilitiesTotal)}</span>
+                <span className="row-sub">
+                  {activeMonth.utilitiesNote || `50/50 · платит ${memberName(activeMonth.utilitiesPaidBy)}`}
+                </span>
+              </div>
+              {activeMonth.utilitiesTotal > 0 && (
+                <div className="row-amount-col">
+                  <span className="amount-val tabular">{formatRub(utilShare)}</span>
                   <span className="row-sub">
-                    {activeMonth.utilitiesNote || `Делится 50/50 · платит ${memberName(activeMonth.utilitiesPaidBy)}`}
+                    {memberName(utilDebtor)} → {memberDative(activeMonth.utilitiesPaidBy)}
                   </span>
                 </div>
-                <span className="amount-val tabular">{formatRub(activeMonth.utilitiesTotal)}</span>
-              </li>
-              {activeMonth.utilitiesTotal > 0 && (
-                <li className="row-item">
-                  <div className="row-main">
-                    <span className="row-title">Доля {memberGenitive(getPartner(activeMonth.utilitiesPaidBy))} (50%)</span>
-                  </div>
-                  <span className="amount-val tabular">{formatRub(utilShare)}</span>
-                </li>
               )}
-            </ul>
-            <div className="field-grid-2" style={{ marginTop: 12 }}>
-              <button type="button" className="btn btn-secondary" onClick={openUtilEdit}>
-                {activeMonth.utilitiesTotal > 0 ? 'Изменить сумму' : 'Ввести счётчики'}
-              </button>
-              <button
-                type="button"
-                className={activeMonth.utilitiesSettled ? 'btn btn-secondary' : 'btn btn-primary'}
-                disabled={activeMonth.utilitiesTotal <= 0}
-                onClick={() =>
-                  onUpdateMonth(
-                    { ...activeMonth, utilitiesSettled: !activeMonth.utilitiesSettled },
-                    !activeMonth.utilitiesSettled
-                      ? `Счётчики за ${label} (${formatRub(utilShare)}) отмечены оплаченными`
-                      : undefined
-                  )
-                }
-              >
-                {activeMonth.utilitiesSettled ? 'Снять отметку' : 'Отметить оплаченными'}
+            </div>
+
+            <div className="bill-actions">
+              {activeMonth.utilitiesTotal > 0 && (
+                <button
+                  type="button"
+                  className={activeMonth.utilitiesSettled ? 'btn btn-secondary btn-compact' : 'btn btn-primary btn-compact'}
+                  onClick={() =>
+                    onUpdateMonth(
+                      { ...activeMonth, utilitiesSettled: !activeMonth.utilitiesSettled },
+                      !activeMonth.utilitiesSettled
+                        ? `Счётчики за ${label} (${formatRub(utilShare)}) отмечены оплаченными`
+                        : undefined
+                    )
+                  }
+                >
+                  {activeMonth.utilitiesSettled ? 'Оплачено ✓' : 'Оплачено'}
+                </button>
+              )}
+              <button type="button" className="btn btn-secondary btn-compact" onClick={openUtilEdit}>
+                {activeMonth.utilitiesTotal > 0 ? 'Изменить' : 'Ввести сумму'}
               </button>
             </div>
           </>
         )}
       </section>
 
-      {/* MTS Internet 1 Gbps Scheme Card */}
+      {/* MTS Internet Card — crystal clear + collapsible formula */}
       <section className="card" aria-labelledby="mts-heading">
         <div className="card-header">
-          <h2 id="mts-heading" className="section-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          <h2 id="mts-heading" className="section-title title-with-icon">
             <Wifi size={18} aria-hidden="true" />
-            Интернет МТС 1 Гбит/с
+            Интернет МТС
           </h2>
           <span className={`status-inline ${!activeMonth.internetActive ? 'muted' : activeMonth.internetSettled ? 'ok' : 'pending'}`}>
             {!activeMonth.internetActive
               ? activeMonth.monthIndex === 1
-                ? `Списание ${household.tariff.setupFeeDate}`
-                : 'Не выставлен'
+                ? 'С 29 дек'
+                : 'Не активен'
               : activeMonth.internetSettled
               ? 'Оплачено'
               : 'В расчёте'}
           </span>
         </div>
 
-        <p className="muted-text" style={{ marginBottom: 10 }}>
-          {mts.monthTypeLabel}. Мобильная связь Жени ({formatRub(mts.mobileDiff)}) не делится и остаётся целиком на Жене.
-        </p>
+        <div className="bill-main-row">
+          <div className="row-main">
+            <span className="row-title tabular">Счёт Жени: {formatRub(mts.zhenyaTotalBill)}</span>
+            <span className="row-sub tabular">
+              Без моб. связи (−{formatRub(mts.mobileDiff)}) · база {formatRub(mts.sharedBase)}
+            </span>
+          </div>
+          <div className="row-amount-col">
+            <span className="amount-val ok tabular">{formatRub(mts.alisaShare)}</span>
+            <span className="row-sub">
+              {memberName('alisa')} → {memberDative('zhenya')}
+            </span>
+          </div>
+        </div>
 
-        <ul className="row-list">
-          <li className="row-item">
-            <div className="row-main">
-              <span className="row-title">Общий счёт Жени (РИИЛ Плюс 1000 + роутер{mts.includesSetup ? ' + монтаж' : ''})</span>
-              <span className="row-sub">
-                Тариф {formatRub(mts.isPromo ? household.tariff.mtsZhenyaPromo : household.tariff.mtsZhenyaFull)} + роутер {formatRub(household.tariff.routerRent)}
-                {mts.includesSetup ? ` + монтаж ${formatRub(household.tariff.setupFee)}` : ''}
-              </span>
+        <details className="calc-details">
+          <summary className="calc-summary">Как посчитано</summary>
+          <dl className="calc-list">
+            <div className="calc-row">
+              <dt>Тариф Жени {mts.isPromo ? '(акция −50%)' : ''}</dt>
+              <dd className="tabular">
+                {formatRub(mts.isPromo ? household.tariff.mtsZhenyaPromo : household.tariff.mtsZhenyaFull)}
+              </dd>
             </div>
-            <span className="amount-val tabular">{formatRub(mts.zhenyaTotalBill)}</span>
-          </li>
-
-          <li className="row-item">
-            <div className="row-main">
-              <span className="row-title">Общая база без мобильной связи</span>
-              <span className="row-sub">
-                МТС Дома Хорошо ({formatRub(mts.isPromo ? household.tariff.mtsBasePromo : household.tariff.mtsBaseFull)}) + роутер {formatRub(household.tariff.routerRent)}
-                {mts.includesSetup ? ` + монтаж ${formatRub(household.tariff.setupFee)}` : ''}
-              </span>
+            <div className="calc-row">
+              <dt>Базовый интернет без связи</dt>
+              <dd className="tabular">
+                {formatRub(mts.isPromo ? household.tariff.mtsBasePromo : household.tariff.mtsBaseFull)}
+              </dd>
             </div>
-            <span className="amount-val tabular">{formatRub(mts.sharedBase)}</span>
-          </li>
-
-          <li className="row-item">
-            <div className="row-main">
-              <span className="row-title">Доля {memberGenitive('alisa')} (50% чистой базы)</span>
-              <span className="row-sub">Учитывается во взаимозачёте в пользу Жени</span>
+            <div className="calc-row">
+              <dt>Вычет моб. связи Жени</dt>
+              <dd className="tabular">−{formatRub(mts.mobileDiff)}</dd>
             </div>
-            <span className="amount-val tabular">{formatRub(mts.alisaShare)}</span>
-          </li>
-
-          <li className="row-item">
-            <div className="row-main">
-              <span className="row-title">Доля {memberGenitive('zhenya')} (50% базы + мобильная связь)</span>
-              <span className="row-sub">Включает разницу {formatRub(mts.mobileDiff)} за мобильный тариф</span>
+            <div className="calc-row">
+              <dt>Роутер</dt>
+              <dd className="tabular">{formatRub(household.tariff.routerRent)}</dd>
             </div>
-            <span className="amount-val tabular">{formatRub(mts.zhenyaShare)}</span>
-          </li>
-        </ul>
+            {mts.includesSetup && (
+              <div className="calc-row">
+                <dt>Подключение и монтаж</dt>
+                <dd className="tabular">{formatRub(household.tariff.setupFee)}</dd>
+              </div>
+            )}
+            <div className="calc-row calc-row-total">
+              <dt>Доля Алисы (50% базы)</dt>
+              <dd className="tabular">{formatRub(mts.alisaShare)}</dd>
+            </div>
+            <div className="calc-row">
+              <dt>Доля Жени (с моб. связью)</dt>
+              <dd className="tabular">{formatRub(mts.zhenyaShare)}</dd>
+            </div>
+          </dl>
+        </details>
 
-        <div className="field-grid-2" style={{ marginTop: 12 }}>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={() =>
-              onUpdateMonth(
-                {
-                  ...activeMonth,
-                  internetActive: !activeMonth.internetActive,
-                  internetSettled: activeMonth.internetActive ? false : activeMonth.internetSettled,
-                },
-                !activeMonth.internetActive
-                  ? `Интернет МТС за ${label} учтён во взаимозачёте: доля Алисы <b>${formatRub(mts.alisaShare)}</b>`
-                  : undefined
-              )
-            }
-          >
-            {activeMonth.internetActive ? 'Убрать из взаимозачёта' : 'Списалось → учесть'}
-          </button>
-          <button
-            type="button"
-            className={activeMonth.internetSettled ? 'btn btn-secondary' : 'btn btn-primary'}
-            disabled={!activeMonth.internetActive}
-            onClick={() =>
-              onUpdateMonth(
-                { ...activeMonth, internetSettled: !activeMonth.internetSettled },
-                !activeMonth.internetSettled
-                  ? `Интернет МТС за ${label} (${formatRub(mts.alisaShare)}) отмечен оплаченным`
-                  : undefined
-              )
-            }
-          >
-            {activeMonth.internetSettled ? 'Снять отметку' : 'Отметить оплаченным'}
-          </button>
+        <div className="bill-actions">
+          {activeMonth.internetActive ? (
+            <>
+              <button
+                type="button"
+                className={activeMonth.internetSettled ? 'btn btn-secondary btn-compact' : 'btn btn-primary btn-compact'}
+                onClick={() =>
+                  onUpdateMonth(
+                    { ...activeMonth, internetSettled: !activeMonth.internetSettled },
+                    !activeMonth.internetSettled
+                      ? `Интернет МТС за ${label} (${formatRub(mts.alisaShare)}) отмечен оплаченным`
+                      : undefined
+                  )
+                }
+              >
+                {activeMonth.internetSettled ? 'Оплачено ✓' : 'Оплачено'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-compact"
+                onClick={() =>
+                  onUpdateMonth({ ...activeMonth, internetActive: false, internetSettled: false })
+                }
+              >
+                Убрать
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-secondary btn-compact"
+              onClick={() =>
+                onUpdateMonth(
+                  { ...activeMonth, internetActive: true },
+                  `Интернет МТС за ${label} учтён: доля Алисы <b>${formatRub(mts.alisaShare)}</b>`
+                )
+              }
+            >
+              Учесть в месяце
+            </button>
+          )}
         </div>
       </section>
     </>
