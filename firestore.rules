@@ -1,0 +1,370 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — No More Debts (2-Person Couple Finance App)
+// ===============================================================
+//
+// Authentication:
+//   - Custom Tokens minted by private backend with claims:
+//       request.auth.token.couple == true
+//       request.auth.token.member in ['zhenya', 'alisa']
+//       request.auth.uid == 'member_' + request.auth.token.member
+//   - No real names, phone numbers, emails, or Telegram IDs in rules.
+//
+// Collection: households
+// Document ID: 'main' ONLY (list & delete denied)
+// Fields (exact schema, all required):
+//   - apartment: map (required)
+//       - address: string (0..200)
+//       - entrance: string (0..20)
+//       - floor: string (0..20)
+//       - flat: string (0..20)
+//       - landlordName: string (0..80)
+//       - contractDate: string (0..20)
+//       - billingDay: int (1..31)
+//   - profiles: map (required, exact keys ['zhenya', 'alisa'])
+//       - zhenya / alisa: map (required)
+//           - id: string (must match map key: 'zhenya' or 'alisa')
+//           - name: string (0..50)
+//           - username: string (0..50)
+//           - phone: string (0..30)
+//           - bank: string (0..50)
+//           - sendingBank: string (0..50)
+//   - deposit: map (required)
+//       - totalTarget: number (0..10000000)
+//       - paidTotal: number (0..10000000)
+//       - owedBy: string ('zhenya' | 'alisa', must != owedTo)
+//       - owedTo: string ('zhenya' | 'alisa', must != owedBy)
+//       - targetMonths: int (1..60)
+//   - tariff: map (required)
+//       - rentTotal: number (0..1000000)
+//       - mtsZhenyaFull: number (0..100000)
+//       - mtsZhenyaPromo: number (0..100000)
+//       - mtsBaseFull: number (0..100000)
+//       - mtsBasePromo: number (0..100000)
+//       - routerRent: number (0..100000)
+//       - setupFee: number (0..100000)
+//       - setupFeeDate: string (0..20)
+//       - promoMonths: int (0..24)
+//   - settings: map (required)
+//       - foodModeEnabled: bool
+//       - hasReceiptToken: bool
+//   - updatedAt: string (8..40)
+//   - updatedBy: string (must equal request.auth.token.member)
+//
+// Subcollection: households/main/months
+// Document ID: YYYY-MM (matches '^[0-9]{4}-(0[1-9]|1[0-2])$')
+// Fields (exact schema, all required):
+//   - monthKey: string (immutable, must equal monthId)
+//   - monthIndex: int (1..600)
+//   - rentTotal: number (0..1000000)
+//   - rentPaidBy: string ('zhenya' | 'alisa')
+//   - rentActive: bool
+//   - rentSettled: bool
+//   - utilitiesTotal: number (0..500000)
+//   - utilitiesPaidBy: string ('zhenya' | 'alisa')
+//   - utilitiesSettled: bool
+//   - utilitiesNote: string (0..200)
+//   - internetPaidBy: string ('zhenya' | 'alisa')
+//   - internetActive: bool
+//   - internetSettled: bool
+//   - internetCustomTotal: number (0..100000)
+//   - internetCustomBase: number (0..100000)
+//   - updatedAt: string (8..40)
+//   - updatedBy: string (must equal request.auth.token.member)
+//
+// Subcollection: households/main/entries
+// Document ID: entryId (1..128 chars on create)
+// Fields (exact schema, all required):
+//   - type: string ('debt' | 'payment' | 'deposit_payment' | 'food')
+//   - title: string (1..140)
+//   - fromUser: string ('zhenya' | 'alisa', must != toUser)
+//   - toUser: string ('zhenya' | 'alisa', must != fromUser)
+//   - amount: number (> 0 and <= 10000000)
+//   - totalCheckAmount: number (0..10000000)
+//   - splitMode: string ('half' | 'manual' | 'receipt' | 'transfer' | 'deposit')
+//   - settled: bool
+//   - monthKey: string (0..10)
+//   - receiptSummary: string (0..200)
+//   - receiptItems: list (size <= 150)
+//   - createdBy: string ('zhenya' | 'alisa', == current member on create, immutable on update)
+//   - createdAt: string (8..40, immutable on update)
+//   - note: string (0..300)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidMemberId(id) {
+      return id is string && id in ['zhenya', 'alisa'];
+    }
+
+    function currentMember() {
+      return request.auth.token.member;
+    }
+
+    function isCoupleMember() {
+      return isAuthenticated() &&
+             ('couple' in request.auth.token) &&
+             request.auth.token.couple is bool &&
+             request.auth.token.couple == true &&
+             ('member' in request.auth.token) &&
+             isValidMemberId(request.auth.token.member) &&
+             isOwner('member_' + request.auth.token.member);
+    }
+
+    function hasExactKeys(mapData, expectedKeys) {
+      return mapData is map &&
+             mapData.keys().hasOnly(expectedKeys) &&
+             mapData.keys().hasAll(expectedKeys);
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string &&
+             val.size() >= minLen &&
+             val.size() <= maxLen;
+    }
+
+    function isBoundedNumber(val, minVal, maxVal) {
+      return val is number &&
+             val >= minVal &&
+             val <= maxVal;
+    }
+
+    function isBoundedInt(val, minVal, maxVal) {
+      return val is int &&
+             val >= minVal &&
+             val <= maxVal;
+    }
+
+    function isValidTimestampString(val) {
+      return isBoundedString(val, 8, 40);
+    }
+
+    function isValidMonthId(monthId) {
+      return monthId is string &&
+             monthId.matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators (Applied to BOTH create and update)
+    // ===============================================================
+
+    function isValidApartment(apt) {
+      return hasExactKeys(apt, [
+               'address', 'entrance', 'floor', 'flat',
+               'landlordName', 'contractDate', 'billingDay'
+             ]) &&
+             isBoundedString(apt.address, 0, 200) &&
+             isBoundedString(apt.entrance, 0, 20) &&
+             isBoundedString(apt.floor, 0, 20) &&
+             isBoundedString(apt.flat, 0, 20) &&
+             isBoundedString(apt.landlordName, 0, 80) &&
+             isBoundedString(apt.contractDate, 0, 20) &&
+             isBoundedInt(apt.billingDay, 1, 31);
+    }
+
+    function isValidProfile(profile, expectedId) {
+      return hasExactKeys(profile, [
+               'id', 'name', 'username', 'phone', 'bank', 'sendingBank'
+             ]) &&
+             profile.id is string &&
+             profile.id == expectedId &&
+             isBoundedString(profile.name, 0, 50) &&
+             isBoundedString(profile.username, 0, 50) &&
+             isBoundedString(profile.phone, 0, 30) &&
+             isBoundedString(profile.bank, 0, 50) &&
+             isBoundedString(profile.sendingBank, 0, 50);
+    }
+
+    function isValidProfiles(profiles) {
+      return hasExactKeys(profiles, ['zhenya', 'alisa']) &&
+             isValidProfile(profiles.zhenya, 'zhenya') &&
+             isValidProfile(profiles.alisa, 'alisa');
+    }
+
+    function isValidDeposit(dep) {
+      return hasExactKeys(dep, [
+               'totalTarget', 'paidTotal', 'owedBy', 'owedTo', 'targetMonths'
+             ]) &&
+             isBoundedNumber(dep.totalTarget, 0, 10000000) &&
+             isBoundedNumber(dep.paidTotal, 0, 10000000) &&
+             isValidMemberId(dep.owedBy) &&
+             isValidMemberId(dep.owedTo) &&
+             dep.owedBy != dep.owedTo &&
+             isBoundedInt(dep.targetMonths, 1, 60);
+    }
+
+    function isValidTariff(tariff) {
+      return hasExactKeys(tariff, [
+               'rentTotal', 'mtsZhenyaFull', 'mtsZhenyaPromo',
+               'mtsBaseFull', 'mtsBasePromo', 'routerRent',
+               'setupFee', 'setupFeeDate', 'promoMonths'
+             ]) &&
+             isBoundedNumber(tariff.rentTotal, 0, 1000000) &&
+             isBoundedNumber(tariff.mtsZhenyaFull, 0, 100000) &&
+             isBoundedNumber(tariff.mtsZhenyaPromo, 0, 100000) &&
+             isBoundedNumber(tariff.mtsBaseFull, 0, 100000) &&
+             isBoundedNumber(tariff.mtsBasePromo, 0, 100000) &&
+             isBoundedNumber(tariff.routerRent, 0, 100000) &&
+             isBoundedNumber(tariff.setupFee, 0, 100000) &&
+             isBoundedString(tariff.setupFeeDate, 0, 20) &&
+             isBoundedInt(tariff.promoMonths, 0, 24);
+    }
+
+    function isValidSettings(settings) {
+      return hasExactKeys(settings, ['foodModeEnabled', 'hasReceiptToken']) &&
+             settings.foodModeEnabled is bool &&
+             settings.hasReceiptToken is bool;
+    }
+
+    function isValidHousehold(data) {
+      return hasExactKeys(data, [
+               'apartment', 'profiles', 'deposit', 'tariff',
+               'settings', 'updatedAt', 'updatedBy'
+             ]) &&
+             isValidApartment(data.apartment) &&
+             isValidProfiles(data.profiles) &&
+             isValidDeposit(data.deposit) &&
+             isValidTariff(data.tariff) &&
+             isValidSettings(data.settings) &&
+             isValidTimestampString(data.updatedAt) &&
+             data.updatedBy is string &&
+             data.updatedBy == currentMember();
+    }
+
+    function isValidMonth(data, monthId) {
+      return hasExactKeys(data, [
+               'monthKey', 'monthIndex',
+               'rentTotal', 'rentPaidBy', 'rentActive', 'rentSettled',
+               'utilitiesTotal', 'utilitiesPaidBy', 'utilitiesSettled', 'utilitiesNote',
+               'internetPaidBy', 'internetActive', 'internetSettled',
+               'internetCustomTotal', 'internetCustomBase',
+               'updatedAt', 'updatedBy'
+             ]) &&
+             data.monthKey is string &&
+             data.monthKey == monthId &&
+             isBoundedInt(data.monthIndex, 1, 600) &&
+             isBoundedNumber(data.rentTotal, 0, 1000000) &&
+             isValidMemberId(data.rentPaidBy) &&
+             data.rentActive is bool &&
+             data.rentSettled is bool &&
+             isBoundedNumber(data.utilitiesTotal, 0, 500000) &&
+             isValidMemberId(data.utilitiesPaidBy) &&
+             data.utilitiesSettled is bool &&
+             isBoundedString(data.utilitiesNote, 0, 200) &&
+             isValidMemberId(data.internetPaidBy) &&
+             data.internetActive is bool &&
+             data.internetSettled is bool &&
+             isBoundedNumber(data.internetCustomTotal, 0, 100000) &&
+             isBoundedNumber(data.internetCustomBase, 0, 100000) &&
+             isValidTimestampString(data.updatedAt) &&
+             data.updatedBy is string &&
+             data.updatedBy == currentMember();
+    }
+
+    function isValidEntry(data) {
+      return hasExactKeys(data, [
+               'type', 'title', 'fromUser', 'toUser',
+               'amount', 'totalCheckAmount', 'splitMode', 'settled',
+               'monthKey', 'receiptSummary', 'receiptItems',
+               'createdBy', 'createdAt', 'note'
+             ]) &&
+             data.type is string &&
+             data.type in ['debt', 'payment', 'deposit_payment', 'food'] &&
+             isBoundedString(data.title, 1, 140) &&
+             isValidMemberId(data.fromUser) &&
+             isValidMemberId(data.toUser) &&
+             data.fromUser != data.toUser &&
+             data.amount is number &&
+             data.amount > 0 &&
+             data.amount <= 10000000 &&
+             isBoundedNumber(data.totalCheckAmount, 0, 10000000) &&
+             data.splitMode is string &&
+             data.splitMode in ['half', 'manual', 'receipt', 'transfer', 'deposit'] &&
+             data.settled is bool &&
+             isBoundedString(data.monthKey, 0, 10) &&
+             isBoundedString(data.receiptSummary, 0, 200) &&
+             data.receiptItems is list &&
+             data.receiptItems.size() <= 150 &&
+             isValidMemberId(data.createdBy) &&
+             isValidTimestampString(data.createdAt) &&
+             isBoundedString(data.note, 0, 300);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /households/{householdId} {
+      allow get: if isCoupleMember() && householdId == 'main';
+      allow list: if false;
+      allow create: if isCoupleMember() &&
+                       householdId == 'main' &&
+                       isValidHousehold(request.resource.data);
+      allow update: if isCoupleMember() &&
+                       householdId == 'main' &&
+                       isValidHousehold(request.resource.data);
+      allow delete: if false;
+
+      match /months/{monthId} {
+        allow get: if isCoupleMember() &&
+                      householdId == 'main' &&
+                      isValidMonthId(monthId);
+        allow list: if isCoupleMember() && householdId == 'main';
+        allow create: if isCoupleMember() &&
+                         householdId == 'main' &&
+                         isValidMonthId(monthId) &&
+                         isValidMonth(request.resource.data, monthId);
+        allow update: if isCoupleMember() &&
+                         householdId == 'main' &&
+                         isValidMonthId(monthId) &&
+                         isValidMonth(request.resource.data, monthId) &&
+                         request.resource.data.monthKey == resource.data.monthKey &&
+                         areImmutableFieldsUnchanged(['monthKey']);
+        allow delete: if isCoupleMember() &&
+                         householdId == 'main' &&
+                         isValidMonthId(monthId);
+      }
+
+      match /entries/{entryId} {
+        allow get, list: if isCoupleMember() && householdId == 'main';
+        allow create: if isCoupleMember() &&
+                         householdId == 'main' &&
+                         entryId.size() >= 1 &&
+                         entryId.size() <= 128 &&
+                         isValidEntry(request.resource.data) &&
+                         request.resource.data.createdBy == currentMember();
+        allow update: if isCoupleMember() &&
+                         householdId == 'main' &&
+                         isValidEntry(request.resource.data) &&
+                         request.resource.data.createdBy == resource.data.createdBy &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         areImmutableFieldsUnchanged(['createdBy', 'createdAt']);
+        allow delete: if isCoupleMember() && householdId == 'main';
+      }
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

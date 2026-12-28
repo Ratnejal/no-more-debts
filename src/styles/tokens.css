@@ -1,0 +1,100 @@
+:root {
+  color-scheme: light dark;
+
+  /* Reflect explicit user override from <meta name="color-scheme"> back into CSS */
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Typography — single versatile Cyrillic sans + strict 3-step body scale */
+  --font-sans: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --text-heading: 1.0625rem; /* 17px */
+  --text-body: 0.9375rem;    /* 15px */
+  --text-sm: 0.8125rem;      /* 13px */
+
+  /* Surfaces & Ink (WCAG AA >= 4.5:1 verified in both light & dark) */
+  --bg-canvas: light-dark(#f1f3f6, #121519);
+  --bg-surface: light-dark(#ffffff, #1b1f25);
+  --bg-surface-subtle: light-dark(#f6f8fa, #232830);
+  --bg-surface-elevated: light-dark(#ffffff, #22272f);
+
+  --ink-primary: light-dark(#14191f, #f1f4f8);
+  --ink-secondary: light-dark(#4e5968, #a7b1be);
+  --ink-muted: light-dark(#596575, #94a0b0);
+
+  --border-subtle: light-dark(#e3e7ed, #2c333d);
+  --border-control: light-dark(#768291, #6b7685);
+
+  /* Semantic status colors (never color alone — always paired with icons/text) */
+  --status-ok: light-dark(#157347, #5cd69a);
+  --status-ok-bg: light-dark(#eaf7f0, #163024);
+  --status-warn: light-dark(#9a5b00, #f5b951);
+  --status-warn-bg: light-dark(#fef5e7, #332712);
+  --status-danger: light-dark(#b42318, #f97066);
+  --status-danger-bg: light-dark(#feeceb, #361a1a);
+
+  /* Default Profile: Zhenya (@ratnejal) — muted slate-steel blue */
+  --accent: light-dark(#526575, #8fa8bc);
+  --accent-strong: light-dark(#415362, #a8bfd1);
+  --accent-ink: light-dark(#ffffff, #0e1419);
+  --accent-soft: light-dark(#e8eef2, #253039);
+  --header-bg-top: light-dark(#677a8a, #35434f);
+  --header-bg-bottom: light-dark(#546676, #28333d);
+  --header-ink: #ffffff;
+  --header-ink-muted: rgba(255, 255, 255, 0.86);
+  --header-glass: rgba(255, 255, 255, 0.16);
+  --header-glass-active: rgba(255, 255, 255, 0.28);
+
+  --radius-card: 18px;
+  --radius-control: 12px;
+  --radius-pill: 999px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 160ms;
+  --t-med: 220ms;
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  accent-color: var(--accent);
+}
+
+/* Profile theme: Alisa (@no_more_really) — soft violet-lavender */
+:root[data-profile='alisa'] {
+  --accent: light-dark(#7644b8, #b891eb);
+  --accent-strong: light-dark(#6233a0, #cbb0f2);
+  --accent-ink: light-dark(#ffffff, #180d29);
+  --accent-soft: light-dark(#f2ebfb, #2f2342);
+  --header-bg-top: light-dark(#9a6ad6, #573680);
+  --header-bg-bottom: light-dark(#7e4cc2, #432866);
+  --header-ink: #ffffff;
+  --header-ink-muted: rgba(255, 255, 255, 0.88);
+  --header-glass: rgba(255, 255, 255, 0.17);
+  --header-glass-active: rgba(255, 255, 255, 0.3);
+}
+
+@media (forced-colors: active) {
+  :root {
+    --bg-canvas: Canvas;
+    --bg-surface: Canvas;
+    --ink-primary: CanvasText;
+    --ink-secondary: GrayText;
+    --border-subtle: CanvasText;
+    --accent: Highlight;
+    --accent-ink: HighlightText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

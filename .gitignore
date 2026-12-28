@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+dist/
+.vite/
+
+# Local secrets & environment files (NEVER commit!)
+.env
+.env.*
+!.env.example
+*serviceAccount*.json
+*firebase-adminsdk*.json
+sa.json
+secrets/
+
+# OS & editor
+.DS_Store
+*.log
