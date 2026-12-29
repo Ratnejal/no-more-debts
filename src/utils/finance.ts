@@ -96,6 +96,107 @@ export function getNextMonthKey(monthKey: string): string {
   return `${year}-${String(month).padStart(2, '0')}`;
 }
 
+export function diffMonths(startKey: string, targetKey: string): number {
+  const s = startKey.match(/^(\d{4})-(\d{2})$/);
+  const t = targetKey.match(/^(\d{4})-(\d{2})$/);
+  if (!s || !t) return 0;
+  return (Number(t[1]) - Number(s[1])) * 12 + (Number(t[2]) - Number(s[2]));
+}
+
+/**
+ * Returns the active billing month key (YYYY-MM) and the rolling window of `count` months
+ * starting from the current billing period (inclusive), never earlier than contractDate.
+ */
+export function getRollingMonthsWindow(
+  contractDate: string,
+  billingDay: number,
+  count = 6,
+  now = new Date()
+): Array<{ monthKey: string; monthIndex: number }> {
+  const contractKey =
+    contractDate && /^\d{4}-\d{2}/.test(contractDate) ? contractDate.slice(0, 7) : '2026-12';
+
+  let year = now.getFullYear();
+  let month = now.getMonth() + 1;
+  // Before billingDay, the active rental period is still the previous month's cycle
+  if (now.getDate() < Math.max(1, Math.min(28, billingDay || 20))) {
+    month -= 1;
+    if (month < 1) {
+      month = 12;
+      year -= 1;
+    }
+  }
+  let startKey = `${year}-${String(month).padStart(2, '0')}`;
+  if (diffMonths(contractKey, startKey) < 0) {
+    startKey = contractKey;
+  }
+
+  const out: Array<{ monthKey: string; monthIndex: number }> = [];
+  let cur = startKey;
+  for (let i = 0; i < count; i++) {
+    const idx = Math.max(1, diffMonths(contractKey, cur) + 1);
+    out.push({ monthKey: cur, monthIndex: idx });
+    cur = getNextMonthKey(cur);
+  }
+  return out;
+}
+
+export interface RentBreakdown {
+  rentTotal: number;
+  deductionsTotal: number;
+  payableToLandlord: number;
+  eachShare: number;
+  fromUser: MemberId;
+  toUser: MemberId;
+  shareDue: number;
+}
+
+/**
+ * Computes rent split taking landlord-approved deductions into account.
+ * Example: 60,000 rent, Alisa pays landlord, Zhenya paid 1,000 for keys ->
+ * Albina gets 59,000; Zhenya already covered 1,000 of his 30,000 half -> Zhenya owes Alisa 29,000.
+ */
+export function calcRentBreakdown(m: MonthRecord): RentBreakdown {
+  const rentTotal = roundMoney(m.rentTotal);
+  const deductions = Array.isArray(m.rentDeductions) ? m.rentDeductions : [];
+  const deductionsTotal = roundMoney(
+    deductions.reduce((acc, d) => acc + Math.max(0, Number(d.amount) || 0), 0)
+  );
+  const payableToLandlord = roundMoney(Math.max(0, rentTotal - deductionsTotal));
+  const eachShare = roundMoney(rentTotal / 2);
+
+  const payer = m.rentPaidBy;
+  const debtor = getPartner(payer);
+  const debtorPaidDeductions = roundMoney(
+    deductions
+      .filter((d) => d.paidBy === debtor)
+      .reduce((acc, d) => acc + Math.max(0, Number(d.amount) || 0), 0)
+  );
+
+  // Net amount debtor owes payer for this month's rent
+  const signedDebtorOwes = roundMoney(eachShare - debtorPaidDeductions);
+  if (signedDebtorOwes >= 0) {
+    return {
+      rentTotal,
+      deductionsTotal,
+      payableToLandlord,
+      eachShare,
+      fromUser: debtor,
+      toUser: payer,
+      shareDue: signedDebtorOwes,
+    };
+  }
+  return {
+    rentTotal,
+    deductionsTotal,
+    payableToLandlord,
+    eachShare,
+    fromUser: payer,
+    toUser: debtor,
+    shareDue: Math.abs(signedDebtorOwes),
+  };
+}
+
 export function formatShortDate(iso: string): string {
   if (!iso) return '';
   const d = new Date(iso);
@@ -215,7 +316,8 @@ export function calcMonthBalance(tariff: TariffConfig, m: MonthRecord): MonthBal
   };
 
   if (m.rentActive && !m.rentSettled && m.rentTotal > 0) {
-    add(getPartner(m.rentPaidBy), m.rentTotal / 2);
+    const rb = calcRentBreakdown(m);
+    if (rb.shareDue > 0) add(rb.fromUser, rb.shareDue);
   }
   if (!m.utilitiesSettled && m.utilitiesTotal > 0) {
     add(getPartner(m.utilitiesPaidBy), m.utilitiesTotal / 2);
@@ -296,18 +398,22 @@ export function computeBalances(
     const label = formatShortMonthLabel(m.monthKey);
 
     if (m.rentActive && !m.rentSettled && m.rentTotal > 0) {
-      const share = roundMoney(m.rentTotal / 2);
-      const debtor = getPartner(m.rentPaidBy);
-      addObligation({
-        id: `rent_${m.monthKey}`,
-        kind: 'rent',
-        title: `Аренда · ${label}`,
-        subtitle: `50% от ${formatRub(m.rentTotal)}`,
-        fromUser: debtor,
-        toUser: m.rentPaidBy,
-        amount: share,
-        monthKey: m.monthKey,
-      });
+      const rb = calcRentBreakdown(m);
+      if (rb.shareDue > 0) {
+        addObligation({
+          id: `rent_${m.monthKey}`,
+          kind: 'rent',
+          title: `Аренда · ${label}`,
+          subtitle:
+            rb.deductionsTotal > 0
+              ? `С вычетами −${formatRub(rb.deductionsTotal)}`
+              : `50% от ${formatRub(m.rentTotal)}`,
+          fromUser: rb.fromUser,
+          toUser: rb.toUser,
+          amount: rb.shareDue,
+          monthKey: m.monthKey,
+        });
+      }
     }
 
     if (!m.utilitiesSettled && m.utilitiesTotal > 0) {

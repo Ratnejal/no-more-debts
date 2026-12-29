@@ -57,6 +57,13 @@ export interface HouseholdConfig {
   updatedBy: MemberId;
 }
 
+export interface RentDeduction {
+  id: string;
+  reason: string;
+  amount: number;
+  paidBy: MemberId;
+}
+
 export interface MonthRecord {
   monthKey: string; // YYYY-MM
   monthIndex: number; // 1 = first month (promo + setup), 2 = promo, >=3 = standard
@@ -64,6 +71,7 @@ export interface MonthRecord {
   rentPaidBy: MemberId;
   rentActive: boolean;
   rentSettled: boolean;
+  rentDeductions?: RentDeduction[];
   utilitiesTotal: number;
   utilitiesPaidBy: MemberId;
   utilitiesSettled: boolean;

@@ -50,10 +50,9 @@ import {
 } from './services/telegram';
 import {
   computeBalances,
-  formatMonthLabel,
   formatRub,
-  getNextMonthKey,
   getPartner,
+  getRollingMonthsWindow,
   memberDative,
   roundMoney,
 } from './utils/finance';
@@ -73,6 +72,17 @@ type TabId = 'overview' | 'months' | 'food' | 'settings';
 
 const AVATAR_CACHE_KEY = 'nmd-avatars-v1';
 const AVATAR_TTL_MS = 60 * 60 * 1000; // 1 hour client cache
+const NETTING_PREF_KEY = 'nmd-use-netting';
+
+function readUseNetting(): boolean {
+  try {
+    const v = localStorage.getItem(NETTING_PREF_KEY);
+    if (v === '0') return false;
+  } catch {
+    // ignore
+  }
+  return true;
+}
 
 function readCachedAvatars(): { avatars: AvatarsMap; fresh: boolean } {
   const base: AvatarsMap = { zhenya: '', alisa: '' };
@@ -144,10 +154,13 @@ export function App() {
 
   const [avatars, setAvatars] = useState<AvatarsMap>(() => readCachedAvatars().avatars);
   const [colorScheme, setColorScheme] = useState<ColorSchemePref>(readStoredColorScheme);
+  const [useNetting, setUseNetting] = useState<boolean>(readUseNetting);
   const [tab, setTab] = useState<TabId>('overview');
 
   const [household, setHousehold] = useState<HouseholdConfig>(TEMPLATE_HOUSEHOLD);
+  const [householdLoaded, setHouseholdLoaded] = useState(false);
   const [months, setMonths] = useState<MonthRecord[]>(TEMPLATE_MONTHS);
+  const [monthsLoaded, setMonthsLoaded] = useState(false);
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
 
   const [transferOpen, setTransferOpen] = useState(false);
@@ -344,9 +357,11 @@ export function App() {
 
     const u1 = subscribeHousehold((docData) => {
       if (docData) setHousehold(docData);
+      setHouseholdLoaded(true);
     }, handleErr);
     const u2 = subscribeMonths((ms) => {
       if (ms.length > 0) setMonths(ms);
+      setMonthsLoaded(true);
     }, handleErr);
     const u3 = subscribeEntries((list) => {
       setEntries(list);
@@ -358,6 +373,46 @@ export function App() {
       u3();
     };
   }, [authState, showToast]);
+
+  // Automatic rolling 6-month window (inclusive of active billing period)
+  useEffect(() => {
+    if (authState !== 'signed_in' || !householdLoaded || !monthsLoaded) return;
+    const windowMonths = getRollingMonthsWindow(
+      household.apartment.contractDate,
+      household.apartment.billingDay,
+      6
+    );
+    const existingKeys = new Set(months.map((m) => m.monthKey));
+    const missing = windowMonths.filter((w) => !existingKeys.has(w.monthKey));
+    if (missing.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const creator: MemberId = authMember || activeProfile;
+    for (const item of missing) {
+      const rec: MonthRecord = {
+        monthKey: item.monthKey,
+        monthIndex: item.monthIndex,
+        rentTotal: household.tariff.rentTotal,
+        rentPaidBy: 'alisa',
+        rentActive: false,
+        rentSettled: false,
+        utilitiesTotal: 0,
+        utilitiesPaidBy: 'alisa',
+        utilitiesSettled: false,
+        utilitiesNote: '',
+        internetPaidBy: 'zhenya',
+        internetActive: false,
+        internetSettled: false,
+        internetCustomTotal: 0,
+        internetCustomBase: 0,
+        updatedAt: nowIso,
+        updatedBy: creator,
+      };
+      void saveMonthRecord(rec).catch(() => {
+        // ignore transient offline errors; next snapshot retries cleanly
+      });
+    }
+  }, [authState, householdLoaded, monthsLoaded, months, household.apartment.contractDate, household.apartment.billingDay, household.tariff.rentTotal, authMember, activeProfile]);
 
   // If food tab was disabled in settings, move back to overview
   useEffect(() => {
@@ -432,7 +487,12 @@ export function App() {
     };
     setHousehold(payload);
     if (!isDemo) {
-      await saveHousehold(payload);
+      try {
+        await saveHousehold(payload);
+      } catch (err) {
+        showToast(`Не удалось сохранить: ${err instanceof Error ? err.message : 'ошибка базы'}`);
+        throw err;
+      }
     }
   };
 
@@ -456,34 +516,6 @@ export function App() {
     }
     hapticSuccess();
     showToast('Обновлено');
-  };
-
-  const handleAddNextMonth = async () => {
-    const sorted = [...months].sort((a, b) => a.monthKey.localeCompare(b.monthKey));
-    const last = sorted[sorted.length - 1];
-    const nextKey = last ? getNextMonthKey(last.monthKey) : '2026-12';
-    const nextIdx = last ? last.monthIndex + 1 : 1;
-    const newMonth: MonthRecord = {
-      monthKey: nextKey,
-      monthIndex: nextIdx,
-      rentTotal: household.tariff.rentTotal,
-      rentPaidBy: 'alisa',
-      rentActive: false,
-      rentSettled: false,
-      utilitiesTotal: 0,
-      utilitiesPaidBy: 'alisa',
-      utilitiesSettled: false,
-      utilitiesNote: '',
-      internetPaidBy: 'zhenya',
-      internetActive: false,
-      internetSettled: false,
-      internetCustomTotal: 0,
-      internetCustomBase: 0,
-      updatedAt: new Date().toISOString(),
-      updatedBy: actorMember,
-    };
-    await persistMonth(newMonth);
-    showToast(`Добавлен ${formatMonthLabel(nextKey)}`);
   };
 
   const addNewEntry = async (entry: Omit<LedgerEntry, 'id'>, notifyHtml?: string) => {
@@ -628,14 +660,19 @@ export function App() {
 
     const nowIso = new Date().toISOString();
     const fromName = household.profiles[payload.fromUser]?.name || payload.fromUser;
-    const toName = household.profiles[payload.toUser]?.name || payload.toUser;
 
-    // Settle all open obligations when the transfer covers the current net balance
+    // Case 1: Transfer covers mutual net settlement -> close both sides' open obligations
     const matchesCurrentNet =
       Math.abs(summary.currentNetZhenyaOwes) > 0 &&
       Math.abs(Math.abs(summary.currentNetZhenyaOwes) - payload.amount) < 0.02 &&
       ((summary.currentNetZhenyaOwes > 0 && payload.fromUser === 'zhenya') ||
         (summary.currentNetZhenyaOwes < 0 && payload.fromUser === 'alisa'));
+
+    // Case 2: Transfer covers one side's gross debt (without netting) -> close only that sender's open obligations
+    const senderGross =
+      payload.fromUser === 'zhenya' ? summary.zhenyaOwesCurrentGross : summary.alisaOwesCurrentGross;
+    const matchesSenderGross =
+      !matchesCurrentNet && senderGross > 0 && Math.abs(senderGross - payload.amount) < 0.02;
 
     await addNewEntry(
       {
@@ -646,20 +683,30 @@ export function App() {
         amount: roundMoney(payload.amount),
         totalCheckAmount: 0,
         splitMode: 'transfer',
-        settled: matchesCurrentNet,
+        settled: matchesCurrentNet || matchesSenderGross,
         monthKey: nowIso.slice(0, 7),
-        receiptSummary: matchesCurrentNet ? 'Взаимозачёт закрыт' : 'Частичный перевод',
+        receiptSummary: matchesCurrentNet
+          ? 'Взаиморасчёт закрыт'
+          : matchesSenderGross
+          ? 'Долг закрыт полностью'
+          : 'Частичный перевод',
         receiptItems: [],
         createdBy: actorMember,
         createdAt: nowIso,
         note: 'Перевод по СБП',
       },
-      `${fromName} → ${toName}: <b>${formatRub(payload.amount)}</b> (${payload.label})`
+      `${fromName} → ${memberDative(payload.toUser)}: <b>${formatRub(payload.amount)}</b> (${payload.label})`
     );
 
     if (matchesCurrentNet) {
       for (const ob of summary.openObligations) {
         await markObligationSettled(ob, true);
+      }
+    } else if (matchesSenderGross) {
+      for (const ob of summary.openObligations) {
+        if (ob.fromUser === payload.fromUser) {
+          await markObligationSettled(ob, true);
+        }
       }
     }
     showToast(`Перевод ${formatRub(payload.amount)} записан`);
@@ -762,24 +809,58 @@ export function App() {
     );
   }
 
-  // --- Bilateral Current Balance (Clear & Intuitive, Separate from Deposit) ---
+  // --- Bilateral Current Balance (Respects Взаиморасчёт toggle!) ---
   const netCurrent = summary.currentNetZhenyaOwes; // >0 Zhenya owes Alisa; <0 Alisa owes Zhenya
   const netAbs = Math.abs(netCurrent);
   const zhenyaName = household.profiles.zhenya?.name || 'Женя';
   const alisaName = household.profiles.alisa?.name || 'Алиса';
 
+  const activeOwnDebt =
+    activeProfile === 'zhenya' ? summary.zhenyaOwesCurrentGross : summary.alisaOwesCurrentGross;
+  const partnerOwnDebt =
+    activeProfile === 'zhenya' ? summary.alisaOwesCurrentGross : summary.zhenyaOwesCurrentGross;
+
   let balanceHeadline = 'Текущие расчёты закрыты';
+  let displayAmount = 0;
   let defaultTransferTo: MemberId = getPartner(activeProfile);
 
-  if (netCurrent > 0.005) {
-    defaultTransferTo = 'alisa';
-    balanceHeadline =
-      activeProfile === 'zhenya' ? `К переводу Алисе` : `${zhenyaName} переводит тебе`;
-  } else if (netCurrent < -0.005) {
-    defaultTransferTo = 'zhenya';
-    balanceHeadline =
-      activeProfile === 'alisa' ? `К переводу Жене` : `${alisaName} переводит тебе`;
+  if (useNetting) {
+    displayAmount = netAbs;
+    if (netCurrent > 0.005) {
+      defaultTransferTo = 'alisa';
+      balanceHeadline =
+        activeProfile === 'zhenya' ? `К переводу Алисе` : `${zhenyaName} переводит тебе`;
+    } else if (netCurrent < -0.005) {
+      defaultTransferTo = 'zhenya';
+      balanceHeadline =
+        activeProfile === 'alisa' ? `К переводу Жене` : `${alisaName} переводит тебе`;
+    }
+  } else {
+    if (activeOwnDebt > 0.005) {
+      displayAmount = activeOwnDebt;
+      defaultTransferTo = getPartner(activeProfile);
+      balanceHeadline =
+        activeProfile === 'zhenya' ? 'Ты должен Алисе' : 'Ты должна Жене';
+    } else if (partnerOwnDebt > 0.005) {
+      displayAmount = partnerOwnDebt;
+      defaultTransferTo = activeProfile;
+      balanceHeadline =
+        activeProfile === 'zhenya' ? `${alisaName} должна тебе` : `${zhenyaName} должен тебе`;
+    }
   }
+
+  const toggleUseNetting = () => {
+    hapticSelection();
+    setUseNetting((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(NETTING_PREF_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const navItems: Array<{ id: TabId; label: string; icon: typeof LayoutGrid }> = [
     { id: 'overview', label: 'Сводка', icon: LayoutGrid },
@@ -855,8 +936,20 @@ export function App() {
           {isOverview && (
             <>
               <div className="balance-stage">
-                <p className="balance-caption">{balanceHeadline}</p>
-                <h1 className="balance-amount tabular">{formatRub(netAbs)}</h1>
+                <div className="balance-caption-row">
+                  <p className="balance-caption">{balanceHeadline}</p>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={useNetting}
+                    className="netting-toggle"
+                    onClick={toggleUseNetting}
+                  >
+                    <span className="netting-dot" aria-hidden="true" />
+                    <span>Взаиморасчёт</span>
+                  </button>
+                </div>
+                <h1 className="balance-amount tabular">{formatRub(displayAmount)}</h1>
               </div>
 
               {/* Two crystal-clear bilateral lines: Zhenya -> Alisa AND Alisa -> Zhenya */}
@@ -883,17 +976,25 @@ export function App() {
                   className="btn btn-header-primary"
                   onClick={() => {
                     hapticImpact('light');
+                    const amountToSend =
+                      displayAmount > 0 ? displayAmount : summary.deposit.recommendedMonthly;
+                    const label =
+                      displayAmount > 0
+                        ? useNetting
+                          ? 'Перевод по взаиморасчёту'
+                          : 'Прямой перевод'
+                        : 'Взнос по залогу';
                     setTransferPreset({
-                      amount: netAbs > 0 ? netAbs : summary.deposit.recommendedMonthly,
+                      amount: amountToSend,
                       toUser: defaultTransferTo,
-                      purpose: netAbs > 0 ? 'settlement' : 'deposit',
-                      label: netAbs > 0 ? 'Перевод по взаимозачёту' : 'Взнос по залогу',
+                      purpose: displayAmount > 0 ? 'settlement' : 'deposit',
+                      label,
                     });
                     setTransferOpen(true);
                   }}
                 >
                   <ArrowUpRight size={18} aria-hidden="true" />
-                  {netAbs > 0 ? `Перевести ${formatRub(netAbs)}` : 'Перевод СБП'}
+                  {displayAmount > 0 ? `Перевести ${formatRub(displayAmount)}` : 'Перевод СБП'}
                 </button>
                 <button
                   type="button"
@@ -944,6 +1045,7 @@ export function App() {
             avatars={avatars}
             summary={summary}
             entries={entries}
+            useNetting={useNetting}
             onOpenTransfer={(preset) => {
               setTransferPreset(preset || null);
               setTransferOpen(true);
@@ -968,8 +1070,8 @@ export function App() {
             household={household}
             avatars={avatars}
             months={months}
+            useNetting={useNetting}
             onUpdateMonth={(m, notifyText) => void persistMonth(m, notifyText)}
-            onAddNextMonth={() => void handleAddNextMonth()}
             onOpenTransfer={(preset) => {
               setTransferPreset(preset);
               setTransferOpen(true);

@@ -55,13 +55,14 @@ rules_version = '2';
 //
 // Subcollection: households/main/months
 // Document ID: YYYY-MM (matches '^[0-9]{4}-(0[1-9]|1[0-2])$')
-// Fields (exact schema, all required):
+// Fields (exact schema, all required unless noted optional):
 //   - monthKey: string (immutable, must equal monthId)
 //   - monthIndex: int (1..600)
 //   - rentTotal: number (0..1000000)
 //   - rentPaidBy: string ('zhenya' | 'alisa')
 //   - rentActive: bool
 //   - rentSettled: bool
+//   - rentDeductions: list (optional, size <= 20)
 //   - utilitiesTotal: number (0..500000)
 //   - utilitiesPaidBy: string ('zhenya' | 'alisa')
 //   - utilitiesSettled: bool
@@ -264,8 +265,24 @@ service cloud.firestore {
              data.updatedBy == currentMember();
     }
 
+    function isValidOptionalRentDeductions(data) {
+      return !('rentDeductions' in data) ||
+             (data.rentDeductions is list &&
+              data.rentDeductions.size() <= 20);
+    }
+
     function isValidMonth(data, monthId) {
-      return hasExactKeys(data, [
+      return data is map &&
+             data.keys().hasOnly([
+               'monthKey', 'monthIndex',
+               'rentTotal', 'rentPaidBy', 'rentActive', 'rentSettled',
+               'utilitiesTotal', 'utilitiesPaidBy', 'utilitiesSettled', 'utilitiesNote',
+               'internetPaidBy', 'internetActive', 'internetSettled',
+               'internetCustomTotal', 'internetCustomBase',
+               'updatedAt', 'updatedBy',
+               'rentDeductions'
+             ]) &&
+             data.keys().hasAll([
                'monthKey', 'monthIndex',
                'rentTotal', 'rentPaidBy', 'rentActive', 'rentSettled',
                'utilitiesTotal', 'utilitiesPaidBy', 'utilitiesSettled', 'utilitiesNote',
@@ -280,6 +297,7 @@ service cloud.firestore {
              isValidMemberId(data.rentPaidBy) &&
              data.rentActive is bool &&
              data.rentSettled is bool &&
+             isValidOptionalRentDeductions(data) &&
              isBoundedNumber(data.utilitiesTotal, 0, 500000) &&
              isValidMemberId(data.utilitiesPaidBy) &&
              data.utilitiesSettled is bool &&

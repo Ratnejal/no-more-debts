@@ -9,6 +9,7 @@ interface OverviewTabProps {
   avatars: AvatarsMap;
   summary: BalanceSummary;
   entries: LedgerEntry[];
+  useNetting: boolean;
   onOpenTransfer: (preset?: {
     amount: number;
     toUser: MemberId;
@@ -28,6 +29,7 @@ export function OverviewTab({
   avatars,
   summary,
   entries,
+  useNetting,
   onOpenTransfer,
   onOpenNewDebt,
   onOpenDepositPay,
@@ -99,10 +101,10 @@ export function OverviewTab({
               })}
             </ul>
 
-            {hasMutualOffset && netAbs > 0 && (
+            {useNetting && hasMutualOffset && netAbs > 0 && (
               <div className="offset-bar">
                 <div className="offset-bar-text">
-                  <span className="muted-text">Взаимозачёт</span>
+                  <span className="muted-text">Взаиморасчёт</span>
                   <strong className="body-text tabular">
                     {formatRub(Math.max(zhenyaOwesCurrentGross, alisaOwesCurrentGross))} −{' '}
                     {formatRub(Math.min(zhenyaOwesCurrentGross, alisaOwesCurrentGross))} ={' '}
@@ -117,7 +119,7 @@ export function OverviewTab({
                       amount: netAbs,
                       toUser: netToUser,
                       purpose: 'settlement',
-                      label: 'Взаимозачёт',
+                      label: 'Взаиморасчёт',
                     })
                   }
                 >
@@ -246,8 +248,8 @@ export function OverviewTab({
                       <div className="row-main">
                         <span className="row-title">{entry.title}</span>
                         <span className="row-sub">
-                          {formatShortDate(entry.createdAt)} · {memberName(entry.fromUser)} →{' '}
-                          {memberDative(entry.toUser)}
+                          <span className="date-muted">{formatShortDate(entry.createdAt)}</span> ·{' '}
+                          {memberName(entry.fromUser)} → {memberDative(entry.toUser)}
                         </span>
                       </div>
                       <div className="row-right">

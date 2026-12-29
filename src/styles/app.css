@@ -212,7 +212,14 @@ body {
 .balance-stage {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
+}
+
+.balance-caption-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .balance-caption {
@@ -220,6 +227,44 @@ body {
   font-weight: 600;
   color: var(--header-ink-muted);
   margin: 0;
+}
+
+.netting-toggle {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(0, 0, 0, 0.16);
+  color: var(--header-ink-muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out);
+}
+
+.netting-toggle[aria-checked='true'] {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.44);
+  color: var(--header-ink);
+}
+
+.netting-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.42);
+  transition: background-color var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+}
+
+.netting-toggle[aria-checked='true'] .netting-dot {
+  background: #7ef0b8;
+  transform: scale(1.1);
 }
 
 .balance-amount {
@@ -527,6 +572,43 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.date-muted {
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+  opacity: 0.82;
+}
+
+/* Landlord Rent Deductions inside Rent Card */
+.deduction-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.deduction-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.deduction-form {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  background: var(--bg-surface-subtle);
+}
+
+.icon-btn-sm {
+  width: 36px;
+  height: 36px;
 }
 
 /* Compact Bill Row inside Months Tab */

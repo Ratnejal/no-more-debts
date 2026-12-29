@@ -106,9 +106,13 @@ export function TransferModal({
 
   const handleLaunchTransfer = () => {
     // Synchronous copy inside click handler (required on iOS Telegram WebView)
-    if (smartTarget.mode === 'sbp_link') {
+    if (smartTarget.mode === 'sbp_link' || smartTarget.mode === 'tbank_link') {
       if (parsedAmount > 0) copyTextSync(formatRawAmount(parsedAmount));
-      onToast(`Открываем ссылку СБП → ${recipient?.name}`);
+      onToast(
+        smartTarget.mode === 'tbank_link'
+          ? `Открываем перевод ${recipient?.name} · сумма скопирована`
+          : `Открываем ссылку СБП → ${recipient?.name}`
+      );
     } else if (normalizedPhone) {
       copyTextSync(normalizedPhone);
       onToast(`Номер скопирован · СБП → ${recipientBank}`);
@@ -128,7 +132,7 @@ export function TransferModal({
         purpose,
         label:
           preset?.label ||
-          (purpose === 'deposit' ? 'Взнос по залогу' : 'Перевод по взаимозачёту'),
+          (purpose === 'deposit' ? 'Взнос по залогу' : 'Перевод по взаиморасчёту'),
       });
       onClose();
     } finally {
@@ -181,7 +185,7 @@ export function TransferModal({
               checked={purpose === 'settlement'}
               onChange={() => setPurpose('settlement')}
             />
-            Взаимозачёт
+            Взаиморасчёт
           </label>
           <label className="segmented-option">
             <input
@@ -245,14 +249,16 @@ export function TransferModal({
         {/* 1-tap smart launch button */}
         <button type="button" className="btn btn-primary" onClick={handleLaunchTransfer}>
           <ArrowUpRight size={19} aria-hidden="true" />
-          {smartTarget.mode === 'sbp_link'
+          {smartTarget.mode === 'tbank_link'
+            ? `Перевести на счёт ${recipient?.name} (Т-Банк)`
+            : smartTarget.mode === 'sbp_link'
             ? `Перевести по ссылке СБП`
             : `Открыть ${senderBank.name}`}
         </button>
 
         <p className="field-hint" style={{ textAlign: 'center', margin: '-6px 0 0' }}>
-          {smartTarget.mode === 'sbp_link'
-            ? `Откроет прямую ссылку ${recipient?.name} · сумма скопируется`
+          {smartTarget.mode === 'tbank_link' || smartTarget.mode === 'sbp_link'
+            ? `Откроет прямой перевод ${recipient?.name} · сумма скопируется сразу`
             : `Номер скопируется сразу — в ${senderBank.name} выбери СБП → ${recipientBank}`}
         </p>
 

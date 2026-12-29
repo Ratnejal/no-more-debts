@@ -78,13 +78,19 @@ export function buildSmartTransferUrl(opts: {
   recipientPhone: string;
   senderBankNameOrId: string;
   amountRub: number;
-}): { url: string; mode: 'sbp_link' | 'bank_direct' | 'bank_home' } {
+}): { url: string; mode: 'sbp_link' | 'tbank_link' | 'bank_direct' | 'bank_home' } {
   const custom = String(opts.recipientPaymentLink || '').trim();
   if (custom.startsWith('https://')) {
     try {
       const u = new URL(custom);
-      if (u.hostname.endsWith('nspk.ru') && opts.amountRub > 0 && !u.searchParams.has('sum')) {
-        u.searchParams.set('sum', String(Math.round(opts.amountRub * 100)));
+      if (u.hostname.endsWith('nspk.ru')) {
+        if (opts.amountRub > 0 && !u.searchParams.has('sum')) {
+          u.searchParams.set('sum', String(Math.round(opts.amountRub * 100)));
+        }
+        return { url: u.toString(), mode: 'sbp_link' };
+      }
+      if (u.hostname.includes('tbank') || u.hostname.includes('tinkoff')) {
+        return { url: u.toString(), mode: 'tbank_link' };
       }
       return { url: u.toString(), mode: 'sbp_link' };
     } catch {

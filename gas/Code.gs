@@ -193,9 +193,9 @@ function handleTelegramUpdate_(update, props) {
     sendTgMessage_(
       props,
       chatId,
-      'Открой No More Debts — там показан актуальный взаимозачёт, прогресс залога и все месяцы:',
+      'Открой No More Debts — там показан актуальный взаиморасчёт, прогресс залога и все месяцы:',
       {
-        inline_keyboard: [[{ text: 'Посмотреть взаимозачёт', web_app: { url: appUrl } }]],
+        inline_keyboard: [[{ text: 'Посмотреть взаиморасчёт', web_app: { url: appUrl } }]],
       }
     );
     return;

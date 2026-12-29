@@ -94,14 +94,17 @@ export function SettingsTab({
     }
   };
 
-  const handleSaveReceiptToken = async () => {
+  const handleSaveReceiptToken = async (clear = false) => {
     if (isDemo) {
       onToast('Войдите через бота, чтобы сохранить токен');
       return;
     }
+    const val = clear ? '' : receiptTokenInput.trim();
+    if (!clear && !val) return;
+
     setSavingToken(true);
     try {
-      const res = await saveReceiptApiToken(receiptTokenInput.trim());
+      const res = await saveReceiptApiToken(val);
       if (res.ok) {
         const next: HouseholdConfig = {
           ...draft,
@@ -114,6 +117,8 @@ export function SettingsTab({
       } else {
         onToast(res.error || 'Не удалось сохранить токен');
       }
+    } catch {
+      onToast('Ошибка сохранения токена');
     } finally {
       setSavingToken(false);
     }
@@ -480,14 +485,26 @@ export function SettingsTab({
                 onChange={(e) => setReceiptTokenInput(e.target.value)}
               />
             </div>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={savingToken}
-              onClick={handleSaveReceiptToken}
-            >
-              {savingToken ? 'Сохраняем…' : receiptTokenInput.trim() ? 'Сохранить токен' : 'Очистить токен'}
-            </button>
+            <div className="bill-actions" style={{ marginTop: 0 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-compact"
+                disabled={savingToken || !receiptTokenInput.trim()}
+                onClick={() => void handleSaveReceiptToken(false)}
+              >
+                {savingToken ? 'Сохраняем…' : 'Сохранить токен'}
+              </button>
+              {draft.settings.hasReceiptToken && (
+                <button
+                  type="button"
+                  className="btn btn-danger-ghost btn-compact"
+                  disabled={savingToken}
+                  onClick={() => void handleSaveReceiptToken(true)}
+                >
+                  Удалить
+                </button>
+              )}
+            </div>
           </div>
         </details>
       </section>
